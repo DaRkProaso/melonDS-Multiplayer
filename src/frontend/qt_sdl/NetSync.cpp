@@ -1413,85 +1413,114 @@ bool Start(const std::string& romPath, std::string& error)
 
         std::string pubIp = BestLocalIP();
         u16 pubPort = (u16)gPort;
-        std::string natNote = "LAN Lobby Active";
+        std::string natNote = "Checking network...";
 
-        // 1. Run UPnP port forwarding BEFORE STUN so STUN sees the mapped port
+        struct NetProbeState
+        {
+            std::atomic<bool> done{false};
+            bool applied = false;
+            std::mutex mtx;
+            std::string ip;
+            u16 port = 0;
+            std::string note;
+        };
+        auto netProbe = std::make_shared<NetProbeState>();
         if (!headless && autoLobby)
         {
-            QUdpSocket ssdp;
-            ssdp.bind(QHostAddress::AnyIPv4, 0);
-            const char* msearch =
-                "M-SEARCH * HTTP/1.1\r\n"
-                "HOST: 239.255.255.250:1900\r\n"
-                "MAN: \"ssdp:discover\"\r\n"
-                "MX: 1\r\n"
-                "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
-            ssdp.writeDatagram(msearch, QHostAddress("239.255.255.250"), 1900);
-            if (ssdp.waitForReadyRead(650))
-            {
-                QByteArray r;
-                r.resize((int)ssdp.pendingDatagramSize());
-                ssdp.readDatagram(r.data(), r.size());
-                QRegularExpression locRx("LOCATION:\\s*(http://[^\\r\\n]+)", QRegularExpression::CaseInsensitiveOption);
-                auto m = locRx.match(QString::fromLatin1(r));
-                if (m.hasMatch())
+            std::thread([netProbe, port = (u16)gPort, localIpStr = pubIp]() {
+                std::string pIp = localIpStr;
+                u16 pPort = port;
+                std::string pNote = "LAN Lobby Active";
+
+                // 1. Run UPnP port forwarding BEFORE STUN so STUN sees the mapped port
                 {
-                    QUrl descUrl(m.captured(1).trimmed());
-                    QNetworkAccessManager upnpMgr;
-                    QEventLoop el;
-                    QNetworkReply* rep = upnpMgr.get(QNetworkRequest(descUrl));
-                    QTimer::singleShot(900, &el, &QEventLoop::quit);
-                    QObject::connect(rep, &QNetworkReply::finished, &el, &QEventLoop::quit);
-                    el.exec();
-                    if (rep->isFinished() && rep->error() == QNetworkReply::NoError)
+                    QUdpSocket ssdp;
+                    ssdp.bind(QHostAddress::AnyIPv4, 0);
+                    const char* msearch =
+                        "M-SEARCH * HTTP/1.1\r\n"
+                        "HOST: 239.255.255.250:1900\r\n"
+                        "MAN: \"ssdp:discover\"\r\n"
+                        "MX: 1\r\n"
+                        "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
+                    ssdp.writeDatagram(msearch, QHostAddress("239.255.255.250"), 1900);
+                    if (ssdp.waitForReadyRead(650))
                     {
-                        QString xml = QString::fromUtf8(rep->readAll());
-                        QRegularExpression ctrlRx("<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>.*?<controlURL>([^<]+)</controlURL>", QRegularExpression::DotMatchesEverythingOption);
-                        auto cm = ctrlRx.match(xml);
-                        if (!cm.hasMatch())
+                        QByteArray r;
+                        r.resize((int)ssdp.pendingDatagramSize());
+                        ssdp.readDatagram(r.data(), r.size());
+                        QRegularExpression locRx("LOCATION:\\s*(http://[^\\r\\n]+)", QRegularExpression::CaseInsensitiveOption);
+                        auto m = locRx.match(QString::fromLatin1(r));
+                        if (m.hasMatch())
                         {
-                            QRegularExpression ctrlRx2("<serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType>.*?<controlURL>([^<]+)</controlURL>", QRegularExpression::DotMatchesEverythingOption);
-                            cm = ctrlRx2.match(xml);
-                        }
-                        if (cm.hasMatch())
-                        {
-                            QUrl ctrlUrl = descUrl.resolved(QUrl(cm.captured(1).trimmed()));
-                            QString localIp = QString::fromStdString(BestLocalIP());
-                            QByteArray soap = QString(
-                                "<?xml version=\"1.0\"?>"
-                                "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
-                                "<s:Body><u:AddPortMapping xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
-                                "<NewRemoteHost></NewRemoteHost><NewExternalPort>%1</NewExternalPort><NewProtocol>UDP</NewProtocol>"
-                                "<NewInternalPort>%1</NewInternalPort><NewInternalClient>%2</NewInternalClient>"
-                                "<NewEnabled>1</NewEnabled><NewPortMappingDescription>melonDS Netplay</NewPortMappingDescription>"
-                                "<NewLeaseDuration>3600</NewLeaseDuration>"
-                                "</u:AddPortMapping></s:Body></s:Envelope>").arg(gPort).arg(localIp).toUtf8();
-                            QNetworkRequest sreq(ctrlUrl);
-                            sreq.setHeader(QNetworkRequest::ContentTypeHeader, "text/xml; charset=\"utf-8\"");
-                            sreq.setRawHeader("SOAPAction", "\"urn:schemas-upnp-org:service:WANIPConnection:1#AddPortMapping\"");
-                            QNetworkReply* srep = upnpMgr.post(sreq, soap);
-                            QEventLoop el2;
-                            QTimer::singleShot(900, &el2, &QEventLoop::quit);
-                            QObject::connect(srep, &QNetworkReply::finished, &el2, &QEventLoop::quit);
-                            el2.exec();
-                            if (srep->isFinished() && srep->error() == QNetworkReply::NoError)
-                                natNote = "Online Lobby Active";
-                            srep->deleteLater();
+                            QUrl descUrl(m.captured(1).trimmed());
+                            QNetworkAccessManager upnpMgr;
+                            QEventLoop el;
+                            QNetworkReply* rep = upnpMgr.get(QNetworkRequest(descUrl));
+                            QTimer::singleShot(900, &el, &QEventLoop::quit);
+                            QObject::connect(rep, &QNetworkReply::finished, &el, &QEventLoop::quit);
+                            el.exec();
+                            if (rep->isFinished() && rep->error() == QNetworkReply::NoError)
+                            {
+                                QString xml = QString::fromUtf8(rep->readAll());
+                                QRegularExpression ctrlRx("<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>.*?<controlURL>([^<]+)</controlURL>", QRegularExpression::DotMatchesEverythingOption);
+                                auto cm = ctrlRx.match(xml);
+                                if (!cm.hasMatch())
+                                {
+                                    QRegularExpression ctrlRx2("<serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType>.*?<controlURL>([^<]+)</controlURL>", QRegularExpression::DotMatchesEverythingOption);
+                                    cm = ctrlRx2.match(xml);
+                                }
+                                if (cm.hasMatch())
+                                {
+                                    QUrl ctrlUrl = descUrl.resolved(QUrl(cm.captured(1).trimmed()));
+                                    QString localIp = QString::fromStdString(localIpStr);
+                                    QByteArray soap = QString(
+                                        "<?xml version=\"1.0\"?>"
+                                        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
+                                        "<s:Body><u:AddPortMapping xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+                                        "<NewRemoteHost></NewRemoteHost><NewExternalPort>%1</NewExternalPort><NewProtocol>UDP</NewProtocol>"
+                                        "<NewInternalPort>%1</NewInternalPort><NewInternalClient>%2</NewInternalClient>"
+                                        "<NewEnabled>1</NewEnabled><NewPortMappingDescription>melonDS Netplay</NewPortMappingDescription>"
+                                        "<NewLeaseDuration>3600</NewLeaseDuration>"
+                                        "</u:AddPortMapping></s:Body></s:Envelope>").arg(port).arg(localIp).toUtf8();
+                                    QNetworkRequest sreq(ctrlUrl);
+                                    sreq.setHeader(QNetworkRequest::ContentTypeHeader, "text/xml; charset=\"utf-8\"");
+                                    sreq.setRawHeader("SOAPAction", "\"urn:schemas-upnp-org:service:WANIPConnection:1#AddPortMapping\"");
+                                    QNetworkReply* srep = upnpMgr.post(sreq, soap);
+                                    QEventLoop el2;
+                                    QTimer::singleShot(900, &el2, &QEventLoop::quit);
+                                    QObject::connect(srep, &QNetworkReply::finished, &el2, &QEventLoop::quit);
+                                    el2.exec();
+                                    if (srep->isFinished() && srep->error() == QNetworkReply::NoError)
+                                        pNote = "Online Lobby Active";
+                                    srep->deleteLater();
+                                }
+                            }
+                            rep->deleteLater();
                         }
                     }
-                    rep->deleteLater();
                 }
-            }
-        }
 
-        // 2. Discover public endpoint via STUN
-        if (!headless && autoLobby)
-        {
-            std::string stunNote;
-            if (DiscoverPublicEndpoint((u16)gPort, pubIp, pubPort, stunNote))
-                natNote = "Online Lobby Active";
+                // 2. Discover public endpoint via STUN
+                std::string stunNote;
+                if (DiscoverPublicEndpoint(port, pIp, pPort, stunNote))
+                    pNote = "Online Lobby Active";
+
+                Log("host endpoint pub=%s:%u localPort=%d nat=%s\n", pIp.c_str(), pPort, port, pNote.c_str());
+                {
+                    std::lock_guard<std::mutex> lk(netProbe->mtx);
+                    netProbe->ip = std::move(pIp);
+                    netProbe->port = pPort;
+                    netProbe->note = std::move(pNote);
+                }
+                netProbe->done = true;
+            }).detach();
         }
-        Log("host endpoint pub=%s:%u localPort=%d nat=%s\n", pubIp.c_str(), pubPort, gPort, natNote.c_str());
+        else
+        {
+            natNote = "LAN Lobby Active";
+            netProbe->done = true;
+            netProbe->applied = true;
+        }
 
         ENetAddress addr;
         addr.host = ENET_HOST_ANY;
@@ -1765,6 +1794,24 @@ bool Start(const std::string& romPath, std::string& error)
             static int tick = 0;
             tick = 0;
             QObject::connect(lobbyTimer, &QTimer::timeout, [&]() {
+                if (netProbe->done.load() && !netProbe->applied)
+                {
+                    netProbe->applied = true;
+                    {
+                        std::lock_guard<std::mutex> lk(netProbe->mtx);
+                        pubIp = netProbe->ip;
+                        pubPort = netProbe->port;
+                        natNote = netProbe->note;
+                    }
+                    if (hostInfoLbl)
+                    {
+                        hostInfoLbl->setText(QString("<b>%1</b> &nbsp;|&nbsp; %2 &nbsp;|&nbsp; %3")
+                            .arg(QString::fromUtf8(gRoomName.c_str()).toHtmlEscaped())
+                            .arg(gPassHash ? "Password" : "Open")
+                            .arg(QString::fromStdString(natNote).toHtmlEscaped()));
+                    }
+                    sendLobbyBeacon(false, true);
+                }
                 pollPunches(connected < maxPlayers && (tick % 2) == 0);
                 sendLobbyPings();
                 if ((tick % 2) == 0)
