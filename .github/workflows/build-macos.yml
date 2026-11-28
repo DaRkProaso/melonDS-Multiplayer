@@ -88,11 +88,3 @@ jobs:
           name: melonDS-Multiplayer-macOS
           path: melonDS-Multiplayer-macOS.zip
           retention-days: 7
-
-      - name: Update GitHub Release asset
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view v1.1-netplay-60fps --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v1.1-netplay-60fps melonDS-Multiplayer-macOS.zip --repo "${{ github.repository }}" --clobber
-          fi

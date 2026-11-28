@@ -30,6 +30,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -66,6 +67,38 @@
 static const char* kDefaultLobbyUrl = "http://92.5.184.40:8787";
 static const char* kOldDefaultLobbyUrl = "https://melonds-lobby.crackobdi.workers.dev";
 static const char* kPrivatePrefix = "__priv__:";
+static const char* kAppVersion = "v1.2";
+
+static QList<int> parseVersionNums(const QString& tag)
+{
+    QString clean = tag.trimmed();
+    if (clean.startsWith('v', Qt::CaseInsensitive)) clean = clean.mid(1);
+    int dash = clean.indexOf('-');
+    if (dash >= 0) clean = clean.left(dash);
+    QList<int> out;
+    for (const QString& p : clean.split('.'))
+    {
+        bool ok = false;
+        int n = p.toInt(&ok);
+        if (!ok) break;
+        out << n;
+    }
+    return out;
+}
+
+static bool isNewerVersion(const QString& remoteTag, const QString& localTag)
+{
+    QList<int> r = parseVersionNums(remoteTag);
+    QList<int> l = parseVersionNums(localTag);
+    int n = std::max(r.size(), l.size());
+    for (int i = 0; i < n; i++)
+    {
+        int rv = i < r.size() ? r[i] : 0;
+        int lv = i < l.size() ? l[i] : 0;
+        if (rv != lv) return rv > lv;
+    }
+    return false;
+}
 
 static QString randomRoomId4()
 {
@@ -185,7 +218,7 @@ NetplayLobbyDialog::NetplayLobbyDialog(QWidget* parent, int initialTab)
     : QDialog(parent)
 {
     setWindowTitle("Multiplayer");
-    setMinimumSize(560, 400);
+    setMinimumSize(680, 440);
 
     Config::Table globalCfg = Config::GetGlobalTable();
     Config::Table localCfg = Config::GetLocalTable(0);
@@ -215,6 +248,20 @@ NetplayLobbyDialog::NetplayLobbyDialog(QWidget* parent, int initialTab)
     nameRow->addWidget(editPlayerName);
     nameRow->addStretch();
     root->addLayout(nameRow);
+
+    updateBar = new QWidget(this);
+    auto* updRow = new QHBoxLayout(updateBar);
+    updRow->setContentsMargins(0, 0, 0, 0);
+    lblUpdate = new QLabel(updateBar);
+    lblUpdate->setStyleSheet("color: #2ecc71; font-weight: bold;");
+    auto* btnUpdate = new QPushButton("Download", updateBar);
+    connect(btnUpdate, &QPushButton::clicked, this, [this]() {
+        if (!updateUrl.isEmpty()) QDesktopServices::openUrl(QUrl(updateUrl));
+    });
+    updRow->addWidget(lblUpdate, 1);
+    updRow->addWidget(btnUpdate);
+    updateBar->hide();
+    root->addWidget(updateBar);
 
     missingBar = new QWidget(this);
     auto* missRow = new QHBoxLayout(missingBar);
@@ -281,8 +328,13 @@ NetplayLobbyDialog::NetplayLobbyDialog(QWidget* parent, int initialTab)
 
         tblLobbies = new QTableWidget(0, 5, tab);
         tblLobbies->setHorizontalHeaderLabels({"Host", "Room", "Game", "Players", "Access"});
-        tblLobbies->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+        tblLobbies->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        tblLobbies->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+        tblLobbies->setColumnWidth(1, 140);
         tblLobbies->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+        tblLobbies->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+        tblLobbies->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+        tblLobbies->setWordWrap(false);
         tblLobbies->verticalHeader()->setVisible(false);
         tblLobbies->setSelectionBehavior(QAbstractItemView::SelectRows);
         tblLobbies->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -365,6 +417,30 @@ NetplayLobbyDialog::NetplayLobbyDialog(QWidget* parent, int initialTab)
 
     refreshMissingWarning();
     onRefreshLobbies();
+    checkForUpdates();
+}
+
+void NetplayLobbyDialog::checkForUpdates()
+{
+    if (!netMgr) return;
+    QNetworkRequest req(QUrl("https://api.github.com/repos/hydr0fx/melonDS-Multiplayer/releases/latest"));
+    req.setRawHeader("User-Agent", "melonDS-Multiplayer");
+    req.setTransferTimeout(4000);
+    QNetworkReply* reply = netMgr->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject()) return;
+        QJsonObject obj = doc.object();
+        QString tag = obj.value("tag_name").toString().trimmed();
+        if (tag.isEmpty() || !isNewerVersion(tag, QString::fromLatin1(kAppVersion))) return;
+        updateUrl = obj.value("html_url").toString().trimmed();
+        if (updateUrl.isEmpty())
+            updateUrl = "https://github.com/hydr0fx/melonDS-Multiplayer/releases/latest";
+        lblUpdate->setText(QString("Update available: %1 (current: %2)").arg(tag, QString::fromLatin1(kAppVersion)));
+        updateBar->show();
+    });
 }
 
 QString NetplayLobbyDialog::findDefaultRom() const
@@ -647,6 +723,7 @@ void NetplayLobbyDialog::onLanBeaconReadyRead()
         r.players = players;
         r.maxPlayers = obj.value("maxPlayers").toInt(4);
         r.hasPassword = obj.value("hasPassword").toBool(false);
+        r.multiCard = obj.value("multiCard").toBool(false);
         r.hasLan = true;
         r.lastSeenMs = now;
         r.lastLanMs = now;
@@ -704,6 +781,7 @@ void NetplayLobbyDialog::onRefreshLobbies()
             r.players = players;
             r.maxPlayers = obj.value("maxPlayers").toInt(4);
             r.hasPassword = obj.value("hasPassword").toBool(false);
+            r.multiCard = obj.value("multiCard").toBool(false);
             r.hasLan = false;
             r.lastSeenMs = nowMs;
             rooms[roomId] = r;
@@ -730,7 +808,9 @@ void NetplayLobbyDialog::rebuildLobbyTable()
         hostItem->setData(Qt::UserRole, r.roomId);
         tblLobbies->setItem(row, 0, hostItem);
         tblLobbies->setItem(row, 1, new QTableWidgetItem(r.roomName));
-        tblLobbies->setItem(row, 2, new QTableWidgetItem(r.game));
+        auto* gameItem = new QTableWidgetItem(r.game);
+        gameItem->setToolTip(r.game);
+        tblLobbies->setItem(row, 2, gameItem);
         tblLobbies->setItem(row, 3, new QTableWidgetItem(QString("%1/%2").arg(r.players).arg(r.maxPlayers)));
         tblLobbies->setItem(row, 4, new QTableWidgetItem(r.hasPassword ? "Password" : "Open"));
     }
@@ -836,7 +916,7 @@ void NetplayLobbyDialog::joinDiscoveredRoom(const DiscoveredRoom& r, const QStri
     QString romPath;
     if (!validateSetup(romPath)) return;
 
-    if (!r.romHash.isEmpty())
+    if (!r.multiCard && !r.romHash.isEmpty())
     {
         QString targetHash = r.romHash.trimmed().toLower();
         QString curHash = computeRomHashHex(romPath).toLower();

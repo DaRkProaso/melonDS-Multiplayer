@@ -48,6 +48,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLinearGradient>
+#include <QTextEdit>
 #include <QNetworkAccessManager>
 #include <QNetworkInterface>
 #include <QNetworkReply>
@@ -86,7 +87,7 @@ namespace NetSync
 {
 
 const u32 kMagic = 0x434E5953; // SYNC
-const u32 kVersion = 10;
+const u32 kVersion = 11;
 const int kMaxPlayers = 4;
 const u32 kMaxSaveBytes = 16 * 1024 * 1024;
 const int kRing = 4096;
@@ -107,6 +108,7 @@ enum
     Msg_Ping,
     Msg_Pong,
     Msg_LobbyState,
+    Msg_Chat,
 };
 
 struct InputRec
@@ -194,6 +196,9 @@ static std::atomic<bool> gPeerLost{false};
 
 static std::vector<u8> gPlayerSaves[kMaxPlayers];
 static std::vector<u8> gLocalSave;
+static u64 gPlayerRomHashes[kMaxPlayers] = {};
+static std::string gPlayerRomNames[kMaxPlayers];
+static std::string gLocalRomName;
 
 static std::mutex gHashMutex;
 static std::map<u64, u32> gHostHashes;                   // key = (inst<<32)|frame -> hash
@@ -515,6 +520,29 @@ const std::vector<u8>& PlayerSave(int slot)
     return gPlayerSaves[slot];
 }
 const std::vector<u8>& HostSave() { return PlayerSave(0); }
+
+u64 HashROMFile(const std::string& path)
+{
+    return HashFile(path);
+}
+
+u64 PlayerRomHash(int slot)
+{
+    if (slot < 0 || slot >= kMaxPlayers) return 0;
+    return gPlayerRomHashes[slot];
+}
+
+std::string PlayerRomName(int slot)
+{
+    if (slot < 0 || slot >= kMaxPlayers) return {};
+    return gPlayerRomNames[slot];
+}
+
+static std::string RomBaseName(const std::string& path)
+{
+    size_t sep = path.find_last_of("/\\");
+    return (sep == std::string::npos) ? path : path.substr(sep + 1);
+}
 
 static void LoadLocalSave(const std::string& romPath, std::vector<u8>& out)
 {
@@ -1009,6 +1037,7 @@ bool Start(const std::string& romPath, std::string& error)
     // hash the files that must be identical on every PC
     Config::Table cfg = Config::GetGlobalTable();
     gRomHash = HashFile(romPath);
+    gLocalRomName = RomBaseName(romPath);
     gBios7Hash = HashFile(ResolvePath(cfg.GetString("DS.BIOS7Path")));
     gBios9Hash = HashFile(ResolvePath(cfg.GetString("DS.BIOS9Path")));
     gFwHash = HashFile(ResolvePath(cfg.GetString("DS.FirmwarePath")));
@@ -1032,6 +1061,8 @@ bool Start(const std::string& romPath, std::string& error)
         gPeerPingMs[i] = -1;
         gPlayerConnected[i] = false;
         gPlayerAvatars[i].clear();
+        gPlayerRomHashes[i] = 0;
+        gPlayerRomNames[i].clear();
     }
     gLocalAvatar.clear();
     if (!headless)
@@ -1048,10 +1079,58 @@ bool Start(const std::string& romPath, std::string& error)
     FinishLoading();
     gDlgCanceled = false;
     QTableWidget* playerTable = nullptr;
+    QWidget* chatPanel = nullptr;
+    QTextEdit* chatLog = nullptr;
+    QLineEdit* chatInput = nullptr;
     QPushButton* startBtn = nullptr;
     QPushButton* cancelBtn = nullptr;
     QLabel* hostInfoLbl = nullptr;
     QWidget* hostPanel = nullptr;
+    auto lastChatTime = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+
+    auto appendChat = [&](const std::string& sender, const std::string& text)
+    {
+        if (headless || !chatLog || text.empty()) return;
+        QString s = QString::fromUtf8(sender.c_str()).toHtmlEscaped();
+        QString t = QString::fromUtf8(text.c_str()).toHtmlEscaped();
+        chatLog->append(QString("<b>%1:</b> %2").arg(s, t));
+    };
+
+    auto sendChatText = [&]()
+    {
+        if (!chatInput) return;
+        QString qmsg = chatInput->text().trimmed();
+        if (qmsg.isEmpty()) return;
+        auto now = std::chrono::steady_clock::now();
+        if (now - lastChatTime < std::chrono::milliseconds(350)) return;
+        lastChatTime = now;
+        chatInput->clear();
+
+        std::string msg = qmsg.left(160).toUtf8().toStdString();
+        if (msg.empty()) return;
+        if (gIsHost)
+        {
+            appendChat(gLocalName.empty() ? "Host" : gLocalName, msg);
+            Writer w;
+            w.u8_(Msg_Chat);
+            std::string sender = gLocalName.empty() ? "Host" : gLocalName;
+            w.u32_((u32)sender.size()); w.bytes((const u8*)sender.data(), sender.size());
+            w.u32_((u32)msg.size()); w.bytes((const u8*)msg.data(), msg.size());
+            std::lock_guard<std::mutex> lk(gNetMutex);
+            for (int i = 1; i < kMaxPlayers; i++)
+                if (gClientPeers[i]) SendTo(gClientPeers[i], w, true);
+            if (gHost) enet_host_flush(gHost);
+        }
+        else if (gHostPeer)
+        {
+            Writer w;
+            w.u8_(Msg_Chat);
+            w.u32_((u32)msg.size()); w.bytes((const u8*)msg.data(), msg.size());
+            std::lock_guard<std::mutex> lk(gNetMutex);
+            SendTo(gHostPeer, w, true);
+            if (gHost) enet_host_flush(gHost);
+        }
+    };
 
     auto ensureSyncDialog = [&](bool showHostPanel)
     {
@@ -1116,6 +1195,30 @@ bool Start(const std::string& romPath, std::string& error)
                 playerTable->hide();
             layout->addWidget(playerTable);
 
+            chatPanel = new QWidget(gSyncDlg.get());
+            auto* cv = new QVBoxLayout(chatPanel);
+            cv->setContentsMargins(0, 0, 0, 0);
+            chatLog = new QTextEdit(chatPanel);
+            chatLog->setReadOnly(true);
+            chatLog->setMinimumHeight(82);
+            chatLog->setMaximumHeight(105);
+            chatLog->setPlaceholderText("Lobby chat...");
+            cv->addWidget(chatLog);
+            auto* chatRow = new QHBoxLayout();
+            chatInput = new QLineEdit(chatPanel);
+            chatInput->setMaxLength(160);
+            chatInput->setPlaceholderText("Message...");
+            auto* chatSendBtn = new QPushButton("Send", chatPanel);
+            chatSendBtn->setAutoDefault(false);
+            QObject::connect(chatSendBtn, &QPushButton::clicked, sendChatText);
+            QObject::connect(chatInput, &QLineEdit::returnPressed, sendChatText);
+            chatRow->addWidget(chatInput, 1);
+            chatRow->addWidget(chatSendBtn);
+            cv->addLayout(chatRow);
+            if (!showHostPanel)
+                chatPanel->hide();
+            layout->addWidget(chatPanel);
+
             auto* btnRow = new QHBoxLayout();
             if (showHostPanel)
             {
@@ -1159,6 +1262,7 @@ bool Start(const std::string& romPath, std::string& error)
         if (playerTable->rowCount() > 0 && playerTable->isHidden())
         {
             playerTable->show();
+            if (chatPanel) chatPanel->show();
             if (gSyncDlg) gSyncDlg->adjustSize();
         }
     };
@@ -1281,6 +1385,8 @@ bool Start(const std::string& romPath, std::string& error)
         if (!gHost) { FinishLoading(); error = "Could not open host socket (another melonDS instance may still be running)."; return false; }
 
         // host save data, sent to every client so all PCs start identically
+        gPlayerRomHashes[0] = gRomHash;
+        gPlayerRomNames[0] = gLocalRomName;
         LoadLocalSave(romPath, gPlayerSaves[0]);
         Log("host save roomId=%s: %zu bytes\n", roomId.c_str(), gPlayerSaves[0].size());
 
@@ -1476,6 +1582,7 @@ bool Start(const std::string& romPath, std::string& error)
             obj["hostName"] = QString::fromUtf8(gPlayerNames[0].c_str());
             obj["game"] = romFi.completeBaseName();
             obj["romHash"] = QString::number((qulonglong)gRomHash, 16);
+            obj["multiCard"] = gMultiCard;
             obj["addr"] = QString::fromStdString(pubIp);
             obj["port"] = (int)pubPort;
             obj["localPort"] = gPort;
@@ -1586,6 +1693,8 @@ bool Start(const std::string& romPath, std::string& error)
                             gPlayerNames[i].clear();
                             gPlayerAvatars[i].clear();
                             gPlayerSaves[i].clear();
+                            gPlayerRomHashes[i] = 0;
+                            gPlayerRomNames[i].clear();
                             gPeerPingMs[i] = -1;
                             connected--;
                         }
@@ -1617,6 +1726,29 @@ bool Start(const std::string& romPath, std::string& error)
                     }
                     return true;
                 }
+                if (pktType == Msg_Chat)
+                {
+                    u32 ml = r.has(4) ? r.u32_() : 0;
+                    if (ml > 0 && ml <= 256 && r.need(ml))
+                    {
+                        std::string msg((const char*)r.p + r.pos, ml);
+                        int slot = FindClientSlot(ev.peer);
+                        if (slot > 0)
+                        {
+                            std::string sender = gPlayerNames[slot].empty() ? ("Player " + std::to_string(slot + 1)) : gPlayerNames[slot];
+                            appendChat(sender, msg);
+                            Writer cw;
+                            cw.u8_(Msg_Chat);
+                            cw.u32_((u32)sender.size()); cw.bytes((const u8*)sender.data(), sender.size());
+                            cw.u32_((u32)msg.size()); cw.bytes((const u8*)msg.data(), msg.size());
+                            std::lock_guard<std::mutex> lk(gNetMutex);
+                            for (int i = 1; i < kMaxPlayers; i++)
+                                if (gClientPeers[i]) SendTo(gClientPeers[i], cw, true);
+                            if (gHost) enet_host_flush(gHost);
+                        }
+                    }
+                    return true;
+                }
                 if (pktType != Msg_Hello) return true;
                 u32 magic = r.u32_(), ver = r.u32_();
                 u64 rh = r.u64_(), b7 = r.u64_(), b9 = r.u64_(), fw = r.u64_(), ph = r.u64_();
@@ -1642,11 +1774,18 @@ bool Start(const std::string& romPath, std::string& error)
                     clientSave.assign(r.p + r.pos, r.p + r.pos + savLen);
                     r.pos += savLen;
                 }
+                u32 romNameLen = r.has(4) ? r.u32_() : 0;
+                std::string clientRomName;
+                if (romNameLen > 0 && romNameLen <= 256 && r.need(romNameLen))
+                {
+                    clientRomName.assign((const char*)r.p + r.pos, romNameLen);
+                    r.pos += romNameLen;
+                }
                 std::string reason;
                 if (!r.ok || magic != kMagic) reason = "Netplay protocol mismatch. All players must use melonDS Multiplayer.";
                 else if (ver != kVersion) reason = "Netplay version mismatch (host v" + std::to_string(kVersion) + ", client v" + std::to_string(ver) + "). Please make sure everyone updates to the latest version on GitHub.";
                 else if (gPassHash != 0 && ph != gPassHash) reason = "Wrong room password.";
-                else if (rh != gRomHash) reason = "ROM mismatch with host. Every player must use the exact same ROM file.";
+                else if (!gMultiCard && rh != gRomHash) reason = "ROM mismatch with host. Every player must use the exact same ROM file.";
                 else if (b7 != gBios7Hash || b9 != gBios9Hash) reason = "BIOS mismatch (bios7.bin / bios9.bin) with host.";
                 else if (fw != gFwHash) reason = "Firmware mismatch (firmware.bin) with host.";
                 else if (connected >= maxPlayers) reason = "Room is full.";
@@ -1669,6 +1808,8 @@ bool Start(const std::string& romPath, std::string& error)
                 gPlayerNames[slot] = clientName.empty() ? ("Player " + std::to_string(slot + 1)) : clientName;
                 gPlayerAvatars[slot] = std::move(clientAvatar);
                 gPlayerSaves[slot] = std::move(clientSave);
+                gPlayerRomHashes[slot] = rh;
+                gPlayerRomNames[slot] = std::move(clientRomName);
                 gPeerPingMs[slot] = -1;
                 connected++;
 
@@ -1716,6 +1857,7 @@ bool Start(const std::string& romPath, std::string& error)
         }
         if (hostPanel) hostPanel->hide();
         if (playerTable) playerTable->hide();
+        if (chatPanel) chatPanel->hide();
         if (startBtn) startBtn->hide();
         if (cancelBtn) cancelBtn->setEnabled(false);
         setSyncStatus("Loading game & synchronizing players...");
@@ -1736,6 +1878,10 @@ bool Start(const std::string& romPath, std::string& error)
             {
                 for (int i = 0; i < gNumPlayers; i++)
                 {
+                    w.u64_(gPlayerRomHashes[i]);
+                    w.u32_((u32)gPlayerRomNames[i].size());
+                    if (!gPlayerRomNames[i].empty())
+                        w.bytes((const u8*)gPlayerRomNames[i].data(), gPlayerRomNames[i].size());
                     w.u32_((u32)gPlayerSaves[i].size());
                     if (!gPlayerSaves[i].empty())
                         w.bytes(gPlayerSaves[i].data(), gPlayerSaves[i].size());
@@ -1940,6 +2086,8 @@ bool Start(const std::string& romPath, std::string& error)
                 w.u8_(LocalArch());
                 w.u32_((u32)gLocalSave.size());
                 if (!gLocalSave.empty()) w.bytes(gLocalSave.data(), gLocalSave.size());
+                w.u32_((u32)gLocalRomName.size());
+                if (!gLocalRomName.empty()) w.bytes((const u8*)gLocalRomName.data(), gLocalRomName.size());
                 std::lock_guard<std::mutex> lk(gNetMutex);
                 SendTo(gHostPeer, w, true);
                 enet_host_flush(gHost);
@@ -2003,6 +2151,8 @@ bool Start(const std::string& romPath, std::string& error)
                             gPlayerNames[i].clear();
                             gPlayerAvatars[i].clear();
                             gPlayerSaves[i].clear();
+                            gPlayerRomHashes[i] = 0;
+                            gPlayerRomNames[i].clear();
                             gPeerPingMs[i] = -1;
                             continue;
                         }
@@ -2031,6 +2181,22 @@ bool Start(const std::string& romPath, std::string& error)
                     }
                     refreshRosterTable();
                 }
+                else if (t == Msg_Chat)
+                {
+                    u32 sl = r.has(4) ? r.u32_() : 0;
+                    std::string sender;
+                    if (sl > 0 && sl <= 64 && r.need(sl))
+                    {
+                        sender.assign((const char*)r.p + r.pos, sl);
+                        r.pos += sl;
+                    }
+                    u32 ml = r.has(4) ? r.u32_() : 0;
+                    if (ml > 0 && ml <= 256 && r.need(ml))
+                    {
+                        std::string msg((const char*)r.p + r.pos, ml);
+                        appendChat(sender.empty() ? "Player" : sender, msg);
+                    }
+                }
                 else if (t == Msg_LobbyStart)
                 {
                     gNumPlayers = r.u8_();
@@ -2053,6 +2219,17 @@ bool Start(const std::string& romPath, std::string& error)
                     {
                         for (int i = 0; i < gNumPlayers && i < kMaxPlayers; i++)
                         {
+                            gPlayerRomHashes[i] = r.has(8) ? r.u64_() : 0;
+                            u32 rnl = r.has(4) ? r.u32_() : 0;
+                            if (rnl > 0 && rnl <= 256 && r.need(rnl))
+                            {
+                                gPlayerRomNames[i].assign((const char*)r.p + r.pos, rnl);
+                                r.pos += rnl;
+                            }
+                            else
+                            {
+                                gPlayerRomNames[i].clear();
+                            }
                             u32 sl = r.has(4) ? r.u32_() : 0;
                             if (sl > 0 && sl <= kMaxSaveBytes && r.need(sl))
                             {
@@ -2067,6 +2244,7 @@ bool Start(const std::string& romPath, std::string& error)
                     }
                     lobbyStarted = true;
                     if (playerTable) playerTable->hide();
+                    if (chatPanel) chatPanel->hide();
                     if (cancelBtn) cancelBtn->setEnabled(false);
                     setSyncStatus("Loading game...");
                     Log("lobby start: players=%d delay=%d jit=%d multicard=%d\n", gNumPlayers, gDelay, gUseJIT ? 1 : 0, gMultiCard ? 1 : 0);
@@ -2248,8 +2426,9 @@ void Stop()
     if (gNetThread.joinable()) gNetThread.join();
     std::lock_guard<std::mutex> lk(gNetMutex);
     gHostPeer = nullptr;
-    for (int i = 0; i < kMaxPlayers; i++) { gClientPeers[i] = nullptr; gPlayerSaves[i].clear(); }
+    for (int i = 0; i < kMaxPlayers; i++) { gClientPeers[i] = nullptr; gPlayerSaves[i].clear(); gPlayerRomHashes[i] = 0; gPlayerRomNames[i].clear(); }
     gLocalSave.clear();
+    gLocalRomName.clear();
     if (gHost)
     {
         enet_host_flush(gHost);

@@ -49,6 +49,7 @@ struct DiscoveredRoom
     int players = 1;
     int maxPlayers = 4;
     bool hasPassword = false;
+    bool multiCard = false;
     bool isPrivate = false;
     bool hasLan = false;
     qint64 lastSeenMs = 0;
@@ -85,11 +86,16 @@ private:
     bool validateSetup(QString& outRomPath);
     void joinDiscoveredRoom(const DiscoveredRoom& r, const QString& enteredPass);
     void launchNetplay(const QStringList& extraArgs, const QString& romPath);
+    void checkForUpdates();
     QString findDefaultRom() const;
 
     QTabWidget* tabs = nullptr;
     QLabel* lblAvatar = nullptr;
     QLineEdit* editPlayerName = nullptr;
+
+    QWidget* updateBar = nullptr;
+    QLabel* lblUpdate = nullptr;
+    QString updateUrl;
 
     // Shown only when BIOS/Firmware or ROM are missing
     QWidget* missingBar = nullptr;

@@ -508,13 +508,67 @@ int main(int argc, char** argv)
         for (int i = 0; i < nplayers; i++)
             createEmuInstance();
 
+        auto findRomByHash = [&](melonDS::u64 targetHash) -> QString
+        {
+            if (targetHash == 0) return rompath;
+            if (NetSync::HashROMFile(rompath.toStdString()) == targetHash) return rompath;
+
+            QStringList dirs;
+            dirs << QFileInfo(rompath).absolutePath();
+            QString appDir = QCoreApplication::applicationDirPath();
+            dirs << (appDir + "/BIOS and ROM")
+                 << (appDir + "/BIOS_and_ROMs")
+                 << (appDir + "/../BIOS and ROM")
+                 << (appDir + "/../BIOS_and_ROMs");
+#ifdef __APPLE__
+            dirs << (appDir + "/../../../BIOS and ROM")
+                 << (appDir + "/../../../BIOS_and_ROMs");
+#endif
+            for (const QString& d : dirs)
+            {
+                QDir dir(d);
+                if (!dir.exists()) continue;
+                const QFileInfoList entries = dir.entryInfoList(QStringList() << "*.nds" << "*.NDS", QDir::Files);
+                for (const QFileInfo& fi : entries)
+                {
+                    QString p = fi.canonicalFilePath();
+                    if (NetSync::HashROMFile(p.toStdString()) == targetHash)
+                        return p;
+                }
+            }
+            return {};
+        };
+
         for (int i = 0; i < nplayers; i++)
         {
             EmuInstance* inst = emuInstances[i];
             QString e;
             bool ok;
             if (i == 0 || NetSync::MultiCard())
-                ok = inst->getEmuThread()->bootROM(QStringList{rompath}, e);
+            {
+                QString slotRom = rompath;
+                if (NetSync::MultiCard() && i != myslot)
+                {
+                    melonDS::u64 targetHash = NetSync::PlayerRomHash(i);
+                    if (targetHash != 0 && targetHash != NetSync::PlayerRomHash(myslot))
+                    {
+                        slotRom = findRomByHash(targetHash);
+                        if (slotRom.isEmpty())
+                        {
+                            QString expectedName = QString::fromStdString(NetSync::PlayerRomName(i));
+                            if (expectedName.isEmpty()) expectedName = "matching .nds ROM";
+                            QMessageBox::critical(nullptr, "Multiplayer",
+                                QString("Missing ROM for %1 (%2).\n\nPut that .nds file in your \"BIOS and ROM\" folder to play with different game versions.")
+                                    .arg(QString::fromStdString(NetSync::PlayerName(i)), expectedName));
+                            NetSync::Stop();
+                            deleteAllEmuInstances();
+                            SDL_Quit();
+                            return 1;
+                        }
+                    }
+                }
+                ok = inst->getEmuThread()->bootROM(QStringList{slotRom}, e);
+            }
             else
                 ok = inst->getEmuThread()->bootFirmware(e);
 

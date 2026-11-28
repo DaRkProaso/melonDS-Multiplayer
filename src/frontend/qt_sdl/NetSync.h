@@ -61,6 +61,9 @@ void Abort();
 
 const std::vector<melonDS::u8>& HostSave();
 const std::vector<melonDS::u8>& PlayerSave(int slot);
+melonDS::u64 HashROMFile(const std::string& path);
+melonDS::u64 PlayerRomHash(int slot);
+std::string PlayerRomName(int slot);
 
 // Called by the master co-scheduler once per frame per instance, before running the frame.
 // Blocks until the inputs for (inst, frame) are known.
