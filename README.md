@@ -1,47 +1,44 @@
 # melonDS Multiplayer
 
-Play Nintendo DS games online with **2–4 friends** — including games that use **DS Download Play** / local wireless.
+Play DS games online with 2-4 friends, including DS Download Play and local wireless.
 
-> **No games or system files are included.** You need your own legally obtained copies of the BIOS, firmware and game files (e.g. dumped from your own console). Nothing here links to or provides ROMs or BIOS files.
+No ROMs, BIOS, or firmware files are included. You need your own dumps.
 
-## Features
-- **Simple Host & Join:** Create a room with a 4-digit Room Code (optional password)
-- **Works over the internet:** No manual port forwarding or Hamachi needed in most setups
-- **2–4 Players + Crossplay:** Play together on Windows and macOS (Apple Silicon, Experimental)
+## What it does
+- Host and join rooms with a 4-digit code or the public lobby list (optional password)
+- Works over the internet without port forwarding or Hamachi in most setups
+- 2-4 players on Windows and macOS (Apple Silicon, experimental)
 
-## How to Play
+## Setup
 
-1. Download the file for your system from [Releases](https://github.com/hydr0fx/melonDS-Multiplayer/releases) and extract it:
-   - **Windows:** `melonDS-Multiplayer-Windows.zip`
-   - **macOS (Apple Silicon, Experimental):** `melonDS-Multiplayer-macOS.zip`
-2. Put `bios7.bin`, `bios9.bin`, `firmware.bin`, and your `.nds` game into the **`BIOS and ROM`** folder (all players need the same ROM, BIOS, and firmware files).
-3. Launch the emulator:
-   - **Windows:** Open **`melonDS.exe`**.
-   - **macOS (Experimental):** Open **`melonDS.app`**. If macOS blocks the first launch, right-click → **Open**, or run `xattr -cr melonDS.app` once in Terminal.
-4. Click **Multiplayer** in the top menu:
+1. Download the zip for your OS from [Releases](https://github.com/hydr0fx/melonDS-Multiplayer/releases) and extract it:
+   - Windows: `melonDS-Multiplayer-Windows.zip`
+   - macOS (Apple Silicon, experimental): `melonDS-Multiplayer-macOS.zip`
+2. Put `bios7.bin`, `bios9.bin`, `firmware.bin`, and your `.nds` ROM into the `BIOS and ROM` folder. Everyone needs the exact same files.
+3. Start the emulator:
+   - Windows: open `melonDS.exe`
+   - macOS (experimental): open `melonDS.app` (if macOS blocks it, right-click -> Open, or run `xattr -cr melonDS.app` in Terminal)
+4. Go to **Multiplayer** in the menu bar:
 
-![Step 1 - Multiplayer Menu](docs/menu.png)
+![Multiplayer Menu](docs/menu.png)
 
-5. **Host:** Click **Multiplayer → Host Room...**, enter your nickname, select your ROM (`Change...`), pick a 4-digit Room ID, and click **Create Room**:
+5. **To host:** click **Host Room...**, pick your ROM, and click **Create Room**:
 
-![Step 2 - Host Room](docs/host.png)
+![Host Room](docs/host.png)
 
-6. Share your **Room ID** (`Copy`), wait for your friends to join, and click **Start Game**:
+6. Send the Room ID to your friends, wait for them to join, and hit **Start Game**:
 
-![Step 3 - Host Lobby](docs/lobby.png)
+![Host Lobby](docs/lobby.png)
 
-7. **Join:** Friends click **Multiplayer → Join Room...**, enter the **Room ID** (or double-click a public room), and click **Join**:
+7. **To join:** click **Join Room...**, enter the Room ID (or double-click a public room), and click **Join**:
 
-![Step 4 - Join Room](docs/join.png)
+![Join Room](docs/join.png)
 
-8. **In-Game (Download Play):** If the game uses DS Download Play, the host starts the multiplayer / wireless mode in the game, and everyone else opens *DS Download Play* from the DS home screen.
+8. For Download Play games, the host starts multiplayer in-game and everyone else opens DS Download Play from the DS menu.
 
-## Quick Tips
-- **Laptops & MacBooks:** Plug in your charger and turn off **Low Power / Battery Saver** mode for better perfomance.
-- **Firewall:** Allow `melonDS` in the Windows / macOS firewall popup when asked.
+## Notes
+- On laptops/MacBooks, plug in power and turn off battery saver so it stays at full speed.
+- Allow melonDS in your firewall if prompted.
 
 ## Disclaimer
-This is an unofficial, fan-made project and is **not affiliated with, endorsed by, or sponsored by Nintendo**. All trademarks and game titles belong to their respective owners. No copyrighted game data, BIOS or firmware is distributed.
-
-## License
-Open-source fork of [melonDS](https://github.com/melonDS-emu/melonDS), licensed under GPLv3 ([LICENSE](LICENSE)).
+Unofficial fork of [melonDS](https://github.com/melonDS-emu/melonDS), not affiliated with Nintendo. Licensed under GPLv3 ([LICENSE](LICENSE)).
