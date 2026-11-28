@@ -67,7 +67,7 @@
 static const char* kDefaultLobbyUrl = "http://92.5.184.40:8787";
 static const char* kOldDefaultLobbyUrl = "https://melonds-lobby.crackobdi.workers.dev";
 static const char* kPrivatePrefix = "__priv__:";
-static const char* kAppVersion = "v1.2";
+static const char* kAppVersion = "v1.2.1";
 
 static QList<int> parseVersionNums(const QString& tag)
 {
@@ -253,6 +253,7 @@ NetplayLobbyDialog::NetplayLobbyDialog(QWidget* parent, int initialTab)
     auto* updRow = new QHBoxLayout(updateBar);
     updRow->setContentsMargins(0, 0, 0, 0);
     lblUpdate = new QLabel(updateBar);
+    lblUpdate->setWordWrap(true);
     lblUpdate->setStyleSheet("color: #2ecc71; font-weight: bold;");
     auto* btnUpdate = new QPushButton("Download", updateBar);
     connect(btnUpdate, &QPushButton::clicked, this, [this]() {
@@ -328,12 +329,15 @@ NetplayLobbyDialog::NetplayLobbyDialog(QWidget* parent, int initialTab)
 
         tblLobbies = new QTableWidget(0, 5, tab);
         tblLobbies->setHorizontalHeaderLabels({"Host", "Room", "Game", "Players", "Access"});
-        tblLobbies->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        tblLobbies->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+        tblLobbies->setColumnWidth(0, 115);
         tblLobbies->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
         tblLobbies->setColumnWidth(1, 140);
         tblLobbies->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-        tblLobbies->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-        tblLobbies->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+        tblLobbies->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+        tblLobbies->setColumnWidth(3, 65);
+        tblLobbies->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+        tblLobbies->setColumnWidth(4, 80);
         tblLobbies->setWordWrap(false);
         tblLobbies->verticalHeader()->setVisible(false);
         tblLobbies->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -438,7 +442,21 @@ void NetplayLobbyDialog::checkForUpdates()
         updateUrl = obj.value("html_url").toString().trimmed();
         if (updateUrl.isEmpty())
             updateUrl = "https://github.com/hydr0fx/melonDS-Multiplayer/releases/latest";
-        lblUpdate->setText(QString("Update available: %1 (current: %2)").arg(tag, QString::fromLatin1(kAppVersion)));
+        QString body = obj.value("body").toString();
+        QStringList notes;
+        for (const QString& rawLine : body.split('\n'))
+        {
+            QString l = rawLine.trimmed();
+            if (l.startsWith("- ") || l.startsWith("* "))
+            {
+                notes << ("• " + l.mid(2).trimmed());
+                if (notes.size() >= 3) break;
+            }
+        }
+        QString msg = QString("Update available: %1 (current: %2)").arg(tag, QString::fromLatin1(kAppVersion));
+        if (!notes.isEmpty())
+            msg += "\n" + notes.join("\n");
+        lblUpdate->setText(msg);
         updateBar->show();
     });
 }

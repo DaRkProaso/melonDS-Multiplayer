@@ -1224,10 +1224,12 @@ bool Start(const std::string& romPath, std::string& error)
             {
                 startBtn = new QPushButton("Waiting for Players...", gSyncDlg.get());
                 startBtn->setEnabled(false);
-                startBtn->setDefault(true);
+                startBtn->setDefault(false);
+                startBtn->setAutoDefault(false);
                 btnRow->addWidget(startBtn, 1);
             }
             cancelBtn = new QPushButton("Cancel", gSyncDlg.get());
+            cancelBtn->setAutoDefault(false);
             btnRow->addWidget(cancelBtn);
             layout->addLayout(btnRow);
 
