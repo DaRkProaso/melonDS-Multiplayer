@@ -67,7 +67,7 @@
 static const char* kDefaultLobbyUrl = "http://92.5.184.40:8787";
 static const char* kOldDefaultLobbyUrl = "https://melonds-lobby.crackobdi.workers.dev";
 static const char* kPrivatePrefix = "__priv__:";
-static const char* kAppVersion = "v1.2.1";
+static const char* kAppVersion = "v1.3";
 
 static QList<int> parseVersionNums(const QString& tag)
 {
@@ -424,40 +424,108 @@ NetplayLobbyDialog::NetplayLobbyDialog(QWidget* parent, int initialTab)
     checkForUpdates();
 }
 
-void NetplayLobbyDialog::checkForUpdates()
+static QString formatReleaseNotes(const QString& body)
 {
-    if (!netMgr) return;
+    QStringList notes;
+    for (const QString& rawLine : body.split('\n'))
+    {
+        QString l = rawLine.trimmed();
+        if (l.startsWith("- ") || l.startsWith("* "))
+        {
+            notes << ("• " + l.mid(2).trimmed());
+            if (notes.size() >= 4) break;
+        }
+    }
+    return notes.join("\n");
+}
+
+template <typename Callback>
+static void fetchLatestRelease(QObject* ctx, Callback cb)
+{
+    auto* mgr = new QNetworkAccessManager(ctx);
     QNetworkRequest req(QUrl("https://api.github.com/repos/hydr0fx/melonDS-Multiplayer/releases/latest"));
     req.setRawHeader("User-Agent", "melonDS-Multiplayer");
-    req.setTransferTimeout(4000);
-    QNetworkReply* reply = netMgr->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    req.setTransferTimeout(5000);
+    QNetworkReply* reply = mgr->get(req);
+    QObject::connect(reply, &QNetworkReply::finished, ctx, [mgr, reply, cb]() {
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) return;
+        mgr->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+        {
+            cb(false, QString(), QString(), QString(), reply->errorString());
+            return;
+        }
         QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        if (!doc.isObject()) return;
+        if (!doc.isObject())
+        {
+            cb(false, QString(), QString(), QString(), "Invalid server response.");
+            return;
+        }
         QJsonObject obj = doc.object();
         QString tag = obj.value("tag_name").toString().trimmed();
-        if (tag.isEmpty() || !isNewerVersion(tag, QString::fromLatin1(kAppVersion))) return;
-        updateUrl = obj.value("html_url").toString().trimmed();
-        if (updateUrl.isEmpty())
-            updateUrl = "https://github.com/hydr0fx/melonDS-Multiplayer/releases/latest";
-        QString body = obj.value("body").toString();
-        QStringList notes;
-        for (const QString& rawLine : body.split('\n'))
-        {
-            QString l = rawLine.trimmed();
-            if (l.startsWith("- ") || l.startsWith("* "))
-            {
-                notes << ("• " + l.mid(2).trimmed());
-                if (notes.size() >= 3) break;
-            }
-        }
+        QString url = obj.value("html_url").toString().trimmed();
+        if (url.isEmpty())
+            url = "https://github.com/hydr0fx/melonDS-Multiplayer/releases/latest";
+        QString notes = formatReleaseNotes(obj.value("body").toString());
+        cb(true, tag, url, notes, QString());
+    });
+}
+
+void NetplayLobbyDialog::checkForUpdates()
+{
+    fetchLatestRelease(this, [this](bool ok, const QString& tag, const QString& url, const QString& notes, const QString&) {
+        if (!ok || tag.isEmpty() || !isNewerVersion(tag, QString::fromLatin1(kAppVersion))) return;
+        updateUrl = url;
         QString msg = QString("Update available: %1 (current: %2)").arg(tag, QString::fromLatin1(kAppVersion));
         if (!notes.isEmpty())
-            msg += "\n" + notes.join("\n");
+            msg += "\n" + notes;
         lblUpdate->setText(msg);
         updateBar->show();
+    });
+}
+
+static void showUpdatePrompt(QWidget* parent, const QString& tag, const QString& url, const QString& notes)
+{
+    QString text = QString("New version %1 is available (current: %2).").arg(tag, QString::fromLatin1(kAppVersion));
+    if (!notes.isEmpty())
+        text += "\n\n" + notes;
+    QMessageBox box(QMessageBox::Information, "Update Available", text, QMessageBox::NoButton, parent);
+    QPushButton* dlBtn = box.addButton("Download", QMessageBox::AcceptRole);
+    box.addButton("Later", QMessageBox::RejectRole);
+    box.exec();
+    if (box.clickedButton() == dlBtn)
+        QDesktopServices::openUrl(QUrl(url));
+}
+
+void NetplayLobbyDialog::checkForUpdatesDialog(QWidget* parent)
+{
+    QObject* ctx = parent ? static_cast<QObject*>(parent) : static_cast<QObject*>(qApp);
+    fetchLatestRelease(ctx, [parent](bool ok, const QString& tag, const QString& url, const QString& notes, const QString& err) {
+        if (!ok)
+        {
+            QMessageBox::warning(parent, "Check for Updates",
+                QString("Could not check for updates.\n%1").arg(err));
+            return;
+        }
+        if (tag.isEmpty() || !isNewerVersion(tag, QString::fromLatin1(kAppVersion)))
+        {
+            QMessageBox::information(parent, "Check for Updates",
+                QString("You are on the latest version (%1).").arg(QString::fromLatin1(kAppVersion)));
+            return;
+        }
+        showUpdatePrompt(parent, tag, url, notes);
+    });
+}
+
+void NetplayLobbyDialog::checkForUpdatesSilent(QWidget* parent)
+{
+    static bool alreadyChecked = false;
+    if (alreadyChecked) return;
+    alreadyChecked = true;
+    QObject* ctx = parent ? static_cast<QObject*>(parent) : static_cast<QObject*>(qApp);
+    fetchLatestRelease(ctx, [parent](bool ok, const QString& tag, const QString& url, const QString& notes, const QString&) {
+        if (!ok || tag.isEmpty() || !isNewerVersion(tag, QString::fromLatin1(kAppVersion))) return;
+        showUpdatePrompt(parent, tag, url, notes);
     });
 }
 

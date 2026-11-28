@@ -484,14 +484,18 @@ int main(int argc, char** argv)
             g.SetBool("PauseLostFocus", false);
         }
 
-        if (rompath.isEmpty() || !NetSync::Start(rompath.toStdString(), err))
+        bool netplayOk = !rompath.isEmpty() && NetSync::Start(rompath.toStdString(), err);
+        if (!netplayOk)
         {
             if (rompath.isEmpty()) err = "No ROM selected.";
-            QMessageBox::critical(nullptr, "Multiplayer", QString::fromStdString(err));
             NetSync::Stop();
-            SDL_Quit();
-            return 1;
+            if (err != "Canceled.")
+                QMessageBox::warning(nullptr, "Multiplayer", QString::fromStdString(err));
+            NetSync::ClearConfigured();
+            options->dsRomPath.reset();
         }
+        else
+        {
 
         {
             Config::Table g = Config::GetGlobalTable();
@@ -640,6 +644,7 @@ int main(int argc, char** argv)
         delete camManager[1];
         SDL_Quit();
         return ret;
+        }
     }
 
     createEmuInstance();

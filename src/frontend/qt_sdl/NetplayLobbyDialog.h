@@ -65,6 +65,8 @@ public:
     ~NetplayLobbyDialog() override = default;
 
     static void openDlg(QWidget* parent, int initialTab = 0);
+    static void checkForUpdatesDialog(QWidget* parent);
+    static void checkForUpdatesSilent(QWidget* parent);
 
 private slots:
     void onChooseAvatar();

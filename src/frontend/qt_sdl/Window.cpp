@@ -434,6 +434,12 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 #endif
                 QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
             });
+
+            menu->addSeparator();
+            QAction* actUpdates = menu->addAction("Check for Updates...");
+            connect(actUpdates, &QAction::triggered, this, [this]() {
+                NetplayLobbyDialog::checkForUpdatesDialog(this);
+            });
         }
         {
             QMenu * menu = menubar->addMenu("System");
@@ -835,6 +841,13 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
     onUpdateInterfaceSettings();
 
     updateMPInterface(MPInterface::GetType());
+
+    if (windowID == 0 && emuInstance->instanceID == 0 && !NetSync::Active())
+    {
+        QTimer::singleShot(900, this, [this]() {
+            NetplayLobbyDialog::checkForUpdatesSilent(this);
+        });
+    }
 }
 
 MainWindow::~MainWindow()

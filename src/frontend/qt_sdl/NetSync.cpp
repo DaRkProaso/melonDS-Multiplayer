@@ -45,9 +45,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QBuffer>
+#include <QFile>
+#include <QFileDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLinearGradient>
+#include <QMessageBox>
+#include <QMovie>
 #include <QTextEdit>
 #include <QNetworkAccessManager>
 #include <QNetworkInterface>
@@ -90,6 +95,7 @@ const u32 kMagic = 0x434E5953; // SYNC
 const u32 kVersion = 11;
 const int kMaxPlayers = 4;
 const u32 kMaxSaveBytes = 16 * 1024 * 1024;
+const u32 kMaxChatMediaBytes = 1024 * 1024;
 const int kRing = 4096;
 const int kRedundantFrames = 16;
 
@@ -109,6 +115,7 @@ enum
     Msg_Pong,
     Msg_LobbyState,
     Msg_Chat,
+    Msg_ChatMedia,
 };
 
 struct InputRec
@@ -216,6 +223,14 @@ static std::unique_ptr<QDialog> gInGameChatDlg;
 static QTextEdit* gInGameChatLog = nullptr;
 static std::chrono::steady_clock::time_point gLastChatSent = std::chrono::steady_clock::now() - std::chrono::seconds(5);
 
+struct ChatMediaAnim
+{
+    std::unique_ptr<QBuffer> buf;
+    std::unique_ptr<QMovie> movie;
+};
+static std::vector<ChatMediaAnim> gChatMovies;
+static std::atomic<u32> gChatMediaSeq{1};
+
 static void AppendChatMessage(const std::string& sender, const std::string& text)
 {
     if (text.empty()) return;
@@ -237,7 +252,84 @@ static void AppendChatMessage(const std::string& sender, const std::string& text
     }
 }
 
+static void AppendChatMedia(const std::string& sender, const std::string& fmt, const std::vector<u8>& data)
+{
+    if (data.empty() || !qApp) return;
+    u32 id = gChatMediaSeq++;
+    QString resKey = QString("chatmedia://%1").arg(id);
+    QString s = QString::fromUtf8(sender.c_str()).toHtmlEscaped();
+    QString html = QString("<b>%1:</b><br><img src=\"%2\">").arg(s, resKey);
+    QByteArray raw((const char*)data.data(), (int)data.size());
+    bool isGif = (fmt == "gif");
+
+    {
+        std::lock_guard<std::mutex> lk(gChatMutex);
+        if (gChatHistory.size() >= 200)
+            gChatHistory.erase(gChatHistory.begin());
+        gChatHistory.push_back(html);
+    }
+
+    QMetaObject::invokeMethod(qApp, [resKey, html, raw, isGif]() {
+        auto registerFrame = [&](const QImage& img) {
+            if (img.isNull()) return;
+            QImage scaled = (img.width() > 220) ? img.scaledToWidth(220, Qt::SmoothTransformation) : img;
+            if (gLobbyChatLog)
+            {
+                gLobbyChatLog->document()->addResource(QTextDocument::ImageResource, QUrl(resKey), scaled);
+                gLobbyChatLog->viewport()->update();
+            }
+            if (gInGameChatLog)
+            {
+                gInGameChatLog->document()->addResource(QTextDocument::ImageResource, QUrl(resKey), scaled);
+                gInGameChatLog->viewport()->update();
+            }
+        };
+
+        if (isGif)
+        {
+            ChatMediaAnim anim;
+            anim.buf = std::make_unique<QBuffer>();
+            anim.buf->setData(raw);
+            anim.buf->open(QIODevice::ReadOnly);
+            anim.movie = std::make_unique<QMovie>(anim.buf.get(), QByteArray("gif"));
+            if (anim.movie->isValid())
+            {
+                anim.movie->jumpToFrame(0);
+                registerFrame(anim.movie->currentImage());
+                QMovie* mv = anim.movie.get();
+                QObject::connect(mv, &QMovie::frameChanged, mv, [mv, resKey]() {
+                    QImage img = mv->currentImage();
+                    if (img.isNull()) return;
+                    QImage scaled = (img.width() > 220) ? img.scaledToWidth(220, Qt::SmoothTransformation) : img;
+                    if (gLobbyChatLog)
+                    {
+                        gLobbyChatLog->document()->addResource(QTextDocument::ImageResource, QUrl(resKey), scaled);
+                        gLobbyChatLog->viewport()->update();
+                    }
+                    if (gInGameChatLog)
+                    {
+                        gInGameChatLog->document()->addResource(QTextDocument::ImageResource, QUrl(resKey), scaled);
+                        gInGameChatLog->viewport()->update();
+                    }
+                });
+                anim.movie->start();
+                gChatMovies.push_back(std::move(anim));
+            }
+        }
+        else
+        {
+            QImage img;
+            img.loadFromData(raw);
+            registerFrame(img);
+        }
+
+        if (gLobbyChatLog) gLobbyChatLog->append(html);
+        if (gInGameChatLog) gInGameChatLog->append(html);
+    }, Qt::QueuedConnection);
+}
+
 static void SendChatMessage(const QString& raw);
+static void SendChatMediaFile(QWidget* parent);
 
 void ShowChatWindow()
 {
@@ -260,6 +352,11 @@ void ShowChatWindow()
         auto* input = new QLineEdit(gInGameChatDlg.get());
         input->setMaxLength(160);
         input->setPlaceholderText("Message...");
+        auto* mediaBtn = new QPushButton("+", gInGameChatDlg.get());
+        mediaBtn->setToolTip("Send Image / GIF");
+        mediaBtn->setMaximumWidth(32);
+        mediaBtn->setAutoDefault(false);
+        mediaBtn->setDefault(false);
         auto* sendBtn = new QPushButton("Send", gInGameChatDlg.get());
         sendBtn->setAutoDefault(false);
         sendBtn->setDefault(false);
@@ -269,9 +366,11 @@ void ShowChatWindow()
             input->clear();
             SendChatMessage(txt);
         };
+        QObject::connect(mediaBtn, &QPushButton::clicked, [dlg = gInGameChatDlg.get()]() { SendChatMediaFile(dlg); });
         QObject::connect(sendBtn, &QPushButton::clicked, submit);
         QObject::connect(input, &QLineEdit::returnPressed, submit);
         row->addWidget(input, 1);
+        row->addWidget(mediaBtn);
         row->addWidget(sendBtn);
         v->addLayout(row);
     }
@@ -397,6 +496,7 @@ static std::string ResolvePath(const std::string& p)
 }
 
 bool Configured() { return gConfigured; }
+void ClearConfigured() { gConfigured = false; gPeerLost = false; gDlgCanceled = false; }
 bool Active() { return gActive.load(); }
 bool Aborted() { return gPeerLost.load(); }
 bool IsHost() { return gIsHost; }
@@ -527,6 +627,78 @@ std::string BestLocalIP()
     return "127.0.0.1";
 }
 
+static bool ParseStunBindingResponse(const u8* p, size_t len, std::string& outIp, u16& outPort)
+{
+    if (!p || len < 20) return false;
+    if (p[0] != 0x01 || p[1] != 0x01) return false;
+    if (p[4] != 0x21 || p[5] != 0x12 || p[6] != 0xA4 || p[7] != 0x42) return false;
+    size_t pos = 20;
+    while (pos + 4 <= len)
+    {
+        u16 atype = (u16)((p[pos] << 8) | p[pos + 1]);
+        u16 alen = (u16)((p[pos + 2] << 8) | p[pos + 3]);
+        pos += 4;
+        if (pos + alen > len) break;
+        if ((atype == 0x0020 || atype == 0x0001) && alen >= 8 && p[pos + 1] == 0x01)
+        {
+            u16 port = (u16)((p[pos + 2] << 8) | p[pos + 3]);
+            u32 ip = ((u32)p[pos + 4] << 24) | ((u32)p[pos + 5] << 16) | ((u32)p[pos + 6] << 8) | p[pos + 7];
+            if (atype == 0x0020) { port ^= 0x2112; ip ^= 0x2112A442U; }
+            outPort = port;
+            outIp = QHostAddress(ip).toString().toStdString();
+            return true;
+        }
+        pos += (alen + 3) & ~3;
+    }
+    return false;
+}
+
+static std::atomic<bool> gStunDone{false};
+static std::mutex gStunMtx;
+static std::string gStunIp;
+static u16 gStunPort = 0;
+
+static int ENET_CALLBACK StunIntercept(ENetHost* host, ENetEvent*)
+{
+    std::string ip;
+    u16 port = 0;
+    if (host && ParseStunBindingResponse(host->receivedData, host->receivedDataLength, ip, port))
+    {
+        {
+            std::lock_guard<std::mutex> lk(gStunMtx);
+            gStunIp = std::move(ip);
+            gStunPort = port;
+        }
+        gStunDone = true;
+        return 1;
+    }
+    return 0;
+}
+
+static void SendStunProbesOnSocket(ENetSocket sock)
+{
+    if (sock == ENET_SOCKET_NULL) return;
+    static const char* hosts[] = { "stun.l.google.com", "stun.cloudflare.com" };
+    static const u16 ports[] = { 19302, 3478 };
+    u8 req[20] = {
+        0x00, 0x01, 0x00, 0x00,
+        0x21, 0x12, 0xA4, 0x42,
+        0x4D, 0x50, 0x44, 0x53, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08
+    };
+    ENetBuffer buf{};
+    buf.data = req;
+    buf.dataLength = sizeof(req);
+    for (int i = 0; i < 2; i++)
+    {
+        ENetAddress saddr{};
+        if (enet_address_set_host(&saddr, hosts[i]) == 0)
+        {
+            saddr.port = ports[i];
+            enet_socket_send(sock, &saddr, &buf, 1);
+        }
+    }
+}
+
 bool DiscoverPublicEndpoint(u16 localUdpPort, std::string& outIp, u16& outMappedPort, std::string& outNatNote, u16* outLocalPort)
 {
     outIp = BestLocalIP();
@@ -558,28 +730,11 @@ bool DiscoverPublicEndpoint(u16 localUdpPort, std::string& outIp, u16& outMapped
         QByteArray resp;
         resp.resize((int)sock.pendingDatagramSize());
         sock.readDatagram(resp.data(), resp.size());
-        if (resp.size() < 20) continue;
-        const u8* p = (const u8*)resp.constData();
-        if (p[0] != 0x01 || p[1] != 0x01) continue;
-        int pos = 20;
-        while (pos + 4 <= resp.size())
+        if (ParseStunBindingResponse((const u8*)resp.constData(), (size_t)resp.size(), outIp, outMappedPort))
         {
-            u16 atype = (u16)((p[pos] << 8) | p[pos + 1]);
-            u16 alen = (u16)((p[pos + 2] << 8) | p[pos + 3]);
-            pos += 4;
-            if (pos + alen > resp.size()) break;
-            if ((atype == 0x0020 || atype == 0x0001) && alen >= 8 && p[pos + 1] == 0x01)
-            {
-                u16 port = (u16)((p[pos + 2] << 8) | p[pos + 3]);
-                u32 ip = ((u32)p[pos + 4] << 24) | ((u32)p[pos + 5] << 16) | ((u32)p[pos + 6] << 8) | p[pos + 7];
-                if (atype == 0x0020) { port ^= 0x2112; ip ^= 0x2112A442U; }
-                outMappedPort = port;
-                outIp = QHostAddress(ip).toString().toStdString();
-                if (outLocalPort) *outLocalPort = boundPort;
-                outNatNote = "Online-Lobby aktiv";
-                return true;
-            }
-            pos += (alen + 3) & ~3;
+            if (outLocalPort) *outLocalPort = boundPort;
+            outNatNote = "Online-Lobby aktiv";
+            return true;
         }
     }
     return false;
@@ -696,6 +851,82 @@ static void SendChatMessage(const QString& raw)
         Writer w;
         w.u8_(Msg_Chat);
         w.u32_((u32)msg.size()); w.bytes((const u8*)msg.data(), msg.size());
+        std::lock_guard<std::mutex> lk(gNetMutex);
+        SendTo(gHostPeer, w, true);
+        if (gHost) enet_host_flush(gHost);
+    }
+}
+
+static void SendChatMediaFile(QWidget* parent)
+{
+    QString path = QFileDialog::getOpenFileName(parent, "Send Image / GIF", QString(),
+        "Images & GIFs (*.png *.jpg *.jpeg *.webp *.bmp *.gif)");
+    if (path.isEmpty()) return;
+
+    auto now = std::chrono::steady_clock::now();
+    if (now - gLastChatSent < std::chrono::milliseconds(500)) return;
+    gLastChatSent = now;
+
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return;
+    QByteArray raw = f.readAll();
+    f.close();
+
+    std::string fmt = "png";
+    if (path.endsWith(".gif", Qt::CaseInsensitive))
+    {
+        fmt = "gif";
+        if ((u32)raw.size() > kMaxChatMediaBytes)
+        {
+            QMessageBox::warning(parent, "Multiplayer", "GIF is too large (max 1 MB).");
+            return;
+        }
+    }
+    else
+    {
+        QImage img;
+        if (!img.loadFromData(raw))
+        {
+            QMessageBox::warning(parent, "Multiplayer", "Could not load image.");
+            return;
+        }
+        if (img.width() > 480)
+            img = img.scaledToWidth(480, Qt::SmoothTransformation);
+        QByteArray out;
+        QBuffer buf(&out);
+        buf.open(QIODevice::WriteOnly);
+        img.save(&buf, "JPEG", 82);
+        fmt = "jpg";
+        if ((u32)out.size() > kMaxChatMediaBytes)
+        {
+            QMessageBox::warning(parent, "Multiplayer", "Image is too large (max 1 MB).");
+            return;
+        }
+        raw = out;
+    }
+
+    if (raw.isEmpty()) return;
+    std::vector<u8> bytes((const u8*)raw.constData(), (const u8*)raw.constData() + raw.size());
+    if (gIsHost)
+    {
+        std::string sender = gLocalName.empty() ? "Host" : gLocalName;
+        AppendChatMedia(sender, fmt, bytes);
+        Writer w;
+        w.u8_(Msg_ChatMedia);
+        w.u32_((u32)sender.size()); w.bytes((const u8*)sender.data(), sender.size());
+        w.u32_((u32)fmt.size()); w.bytes((const u8*)fmt.data(), fmt.size());
+        w.u32_((u32)bytes.size()); w.bytes(bytes.data(), bytes.size());
+        std::lock_guard<std::mutex> lk(gNetMutex);
+        for (int i = 1; i < kMaxPlayers; i++)
+            if (gClientPeers[i]) SendTo(gClientPeers[i], w, true);
+        if (gHost) enet_host_flush(gHost);
+    }
+    else if (gHostPeer)
+    {
+        Writer w;
+        w.u8_(Msg_ChatMedia);
+        w.u32_((u32)fmt.size()); w.bytes((const u8*)fmt.data(), fmt.size());
+        w.u32_((u32)bytes.size()); w.bytes(bytes.data(), bytes.size());
         std::lock_guard<std::mutex> lk(gNetMutex);
         SendTo(gHostPeer, w, true);
         if (gHost) enet_host_flush(gHost);
@@ -948,6 +1179,52 @@ static void HandlePacket(ENetPeer* peer, const u8* data, size_t len)
                 {
                     std::string msg((const char*)r.p + r.pos, ml);
                     AppendChatMessage(sender.empty() ? "Player" : sender, msg);
+                }
+            }
+        }
+        break;
+
+    case Msg_ChatMedia:
+        {
+            if (gIsHost)
+            {
+                u32 fl = r.has(4) ? r.u32_() : 0;
+                std::string fmt;
+                if (fl > 0 && fl <= 16 && r.need(fl)) { fmt.assign((const char*)r.p + r.pos, fl); r.pos += fl; }
+                u32 dl = r.has(4) ? r.u32_() : 0;
+                if (dl > 0 && dl <= kMaxChatMediaBytes && r.need(dl))
+                {
+                    std::vector<u8> bytes(r.p + r.pos, r.p + r.pos + dl);
+                    int slot = FindClientSlot(peer);
+                    if (slot > 0)
+                    {
+                        std::string sender = gPlayerNames[slot].empty() ? ("Player " + std::to_string(slot + 1)) : gPlayerNames[slot];
+                        AppendChatMedia(sender, fmt, bytes);
+                        Writer cw;
+                        cw.u8_(Msg_ChatMedia);
+                        cw.u32_((u32)sender.size()); cw.bytes((const u8*)sender.data(), sender.size());
+                        cw.u32_((u32)fmt.size()); cw.bytes((const u8*)fmt.data(), fmt.size());
+                        cw.u32_((u32)bytes.size()); cw.bytes(bytes.data(), bytes.size());
+                        std::lock_guard<std::mutex> lk(gNetMutex);
+                        for (int i = 1; i < kMaxPlayers; i++)
+                            if (gClientPeers[i]) SendTo(gClientPeers[i], cw, true);
+                        if (gHost) enet_host_flush(gHost);
+                    }
+                }
+            }
+            else
+            {
+                u32 sl = r.has(4) ? r.u32_() : 0;
+                std::string sender;
+                if (sl > 0 && sl <= 64 && r.need(sl)) { sender.assign((const char*)r.p + r.pos, sl); r.pos += sl; }
+                u32 fl = r.has(4) ? r.u32_() : 0;
+                std::string fmt;
+                if (fl > 0 && fl <= 16 && r.need(fl)) { fmt.assign((const char*)r.p + r.pos, fl); r.pos += fl; }
+                u32 dl = r.has(4) ? r.u32_() : 0;
+                if (dl > 0 && dl <= kMaxChatMediaBytes && r.need(dl))
+                {
+                    std::vector<u8> bytes(r.p + r.pos, r.p + r.pos + dl);
+                    AppendChatMedia(sender.empty() ? "Player" : sender, fmt, bytes);
                 }
             }
         }
@@ -1321,11 +1598,17 @@ bool Start(const std::string& romPath, std::string& error)
             chatInput = new QLineEdit(chatPanel);
             chatInput->setMaxLength(160);
             chatInput->setPlaceholderText("Message...");
+            auto* chatMediaBtn = new QPushButton("+", chatPanel);
+            chatMediaBtn->setToolTip("Send Image / GIF");
+            chatMediaBtn->setMaximumWidth(32);
+            chatMediaBtn->setAutoDefault(false);
             auto* chatSendBtn = new QPushButton("Send", chatPanel);
             chatSendBtn->setAutoDefault(false);
+            QObject::connect(chatMediaBtn, &QPushButton::clicked, []() { SendChatMediaFile(gSyncDlg.get()); });
             QObject::connect(chatSendBtn, &QPushButton::clicked, sendChatText);
             QObject::connect(chatInput, &QLineEdit::returnPressed, sendChatText);
             chatRow->addWidget(chatInput, 1);
+            chatRow->addWidget(chatMediaBtn);
             chatRow->addWidget(chatSendBtn);
             cv->addLayout(chatRow);
             if (!showHostPanel)
@@ -1411,6 +1694,15 @@ bool Start(const std::string& romPath, std::string& error)
         if (roomId.empty())
             roomId = std::to_string(QRandomGenerator::global()->bounded(1000, 10000));
 
+        ENetAddress addr;
+        addr.host = ENET_HOST_ANY;
+        addr.port = gPort;
+        gHost = enet_host_create(&addr, kMaxPlayers, 2, 0, 0);
+        if (!gHost) { FinishLoading(); error = "Could not open host socket (another melonDS instance may still be running)."; return false; }
+
+        gStunDone = false;
+        gHost->intercept = StunIntercept;
+
         std::string pubIp = BestLocalIP();
         u16 pubPort = (u16)gPort;
         std::string natNote = "Checking network...";
@@ -1419,98 +1711,76 @@ bool Start(const std::string& romPath, std::string& error)
         {
             std::atomic<bool> done{false};
             bool applied = false;
-            std::mutex mtx;
-            std::string ip;
-            u16 port = 0;
-            std::string note;
         };
         auto netProbe = std::make_shared<NetProbeState>();
         if (!headless && autoLobby)
         {
+            // Send STUN directly from gHost->socket so the router maps the real ENet port (gPort)
+            SendStunProbesOnSocket(gHost->socket);
+
             std::thread([netProbe, port = (u16)gPort, localIpStr = pubIp]() {
-                std::string pIp = localIpStr;
-                u16 pPort = port;
-                std::string pNote = "LAN Lobby Active";
-
-                // 1. Run UPnP port forwarding BEFORE STUN so STUN sees the mapped port
+                // Run UPnP port forwarding in background, then re-probe STUN on gHost->socket
+                QUdpSocket ssdp;
+                ssdp.bind(QHostAddress::AnyIPv4, 0);
+                const char* msearch =
+                    "M-SEARCH * HTTP/1.1\r\n"
+                    "HOST: 239.255.255.250:1900\r\n"
+                    "MAN: \"ssdp:discover\"\r\n"
+                    "MX: 1\r\n"
+                    "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
+                ssdp.writeDatagram(msearch, QHostAddress("239.255.255.250"), 1900);
+                if (ssdp.waitForReadyRead(650))
                 {
-                    QUdpSocket ssdp;
-                    ssdp.bind(QHostAddress::AnyIPv4, 0);
-                    const char* msearch =
-                        "M-SEARCH * HTTP/1.1\r\n"
-                        "HOST: 239.255.255.250:1900\r\n"
-                        "MAN: \"ssdp:discover\"\r\n"
-                        "MX: 1\r\n"
-                        "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
-                    ssdp.writeDatagram(msearch, QHostAddress("239.255.255.250"), 1900);
-                    if (ssdp.waitForReadyRead(650))
+                    QByteArray r;
+                    r.resize((int)ssdp.pendingDatagramSize());
+                    ssdp.readDatagram(r.data(), r.size());
+                    QRegularExpression locRx("LOCATION:\\s*(http://[^\\r\\n]+)", QRegularExpression::CaseInsensitiveOption);
+                    auto m = locRx.match(QString::fromLatin1(r));
+                    if (m.hasMatch())
                     {
-                        QByteArray r;
-                        r.resize((int)ssdp.pendingDatagramSize());
-                        ssdp.readDatagram(r.data(), r.size());
-                        QRegularExpression locRx("LOCATION:\\s*(http://[^\\r\\n]+)", QRegularExpression::CaseInsensitiveOption);
-                        auto m = locRx.match(QString::fromLatin1(r));
-                        if (m.hasMatch())
+                        QUrl descUrl(m.captured(1).trimmed());
+                        QNetworkAccessManager upnpMgr;
+                        QEventLoop el;
+                        QNetworkReply* rep = upnpMgr.get(QNetworkRequest(descUrl));
+                        QTimer::singleShot(900, &el, &QEventLoop::quit);
+                        QObject::connect(rep, &QNetworkReply::finished, &el, &QEventLoop::quit);
+                        el.exec();
+                        if (rep->isFinished() && rep->error() == QNetworkReply::NoError)
                         {
-                            QUrl descUrl(m.captured(1).trimmed());
-                            QNetworkAccessManager upnpMgr;
-                            QEventLoop el;
-                            QNetworkReply* rep = upnpMgr.get(QNetworkRequest(descUrl));
-                            QTimer::singleShot(900, &el, &QEventLoop::quit);
-                            QObject::connect(rep, &QNetworkReply::finished, &el, &QEventLoop::quit);
-                            el.exec();
-                            if (rep->isFinished() && rep->error() == QNetworkReply::NoError)
+                            QString xml = QString::fromUtf8(rep->readAll());
+                            QRegularExpression ctrlRx("<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>.*?<controlURL>([^<]+)</controlURL>", QRegularExpression::DotMatchesEverythingOption);
+                            auto cm = ctrlRx.match(xml);
+                            if (!cm.hasMatch())
                             {
-                                QString xml = QString::fromUtf8(rep->readAll());
-                                QRegularExpression ctrlRx("<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>.*?<controlURL>([^<]+)</controlURL>", QRegularExpression::DotMatchesEverythingOption);
-                                auto cm = ctrlRx.match(xml);
-                                if (!cm.hasMatch())
-                                {
-                                    QRegularExpression ctrlRx2("<serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType>.*?<controlURL>([^<]+)</controlURL>", QRegularExpression::DotMatchesEverythingOption);
-                                    cm = ctrlRx2.match(xml);
-                                }
-                                if (cm.hasMatch())
-                                {
-                                    QUrl ctrlUrl = descUrl.resolved(QUrl(cm.captured(1).trimmed()));
-                                    QString localIp = QString::fromStdString(localIpStr);
-                                    QByteArray soap = QString(
-                                        "<?xml version=\"1.0\"?>"
-                                        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
-                                        "<s:Body><u:AddPortMapping xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
-                                        "<NewRemoteHost></NewRemoteHost><NewExternalPort>%1</NewExternalPort><NewProtocol>UDP</NewProtocol>"
-                                        "<NewInternalPort>%1</NewInternalPort><NewInternalClient>%2</NewInternalClient>"
-                                        "<NewEnabled>1</NewEnabled><NewPortMappingDescription>melonDS Netplay</NewPortMappingDescription>"
-                                        "<NewLeaseDuration>3600</NewLeaseDuration>"
-                                        "</u:AddPortMapping></s:Body></s:Envelope>").arg(port).arg(localIp).toUtf8();
-                                    QNetworkRequest sreq(ctrlUrl);
-                                    sreq.setHeader(QNetworkRequest::ContentTypeHeader, "text/xml; charset=\"utf-8\"");
-                                    sreq.setRawHeader("SOAPAction", "\"urn:schemas-upnp-org:service:WANIPConnection:1#AddPortMapping\"");
-                                    QNetworkReply* srep = upnpMgr.post(sreq, soap);
-                                    QEventLoop el2;
-                                    QTimer::singleShot(900, &el2, &QEventLoop::quit);
-                                    QObject::connect(srep, &QNetworkReply::finished, &el2, &QEventLoop::quit);
-                                    el2.exec();
-                                    if (srep->isFinished() && srep->error() == QNetworkReply::NoError)
-                                        pNote = "Online Lobby Active";
-                                    srep->deleteLater();
-                                }
+                                QRegularExpression ctrlRx2("<serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType>.*?<controlURL>([^<]+)</controlURL>", QRegularExpression::DotMatchesEverythingOption);
+                                cm = ctrlRx2.match(xml);
                             }
-                            rep->deleteLater();
+                            if (cm.hasMatch())
+                            {
+                                QUrl ctrlUrl = descUrl.resolved(QUrl(cm.captured(1).trimmed()));
+                                QString localIp = QString::fromStdString(localIpStr);
+                                QByteArray soap = QString(
+                                    "<?xml version=\"1.0\"?>"
+                                    "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
+                                    "<s:Body><u:AddPortMapping xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+                                    "<NewRemoteHost></NewRemoteHost><NewExternalPort>%1</NewExternalPort><NewProtocol>UDP</NewProtocol>"
+                                    "<NewInternalPort>%1</NewInternalPort><NewInternalClient>%2</NewInternalClient>"
+                                    "<NewEnabled>1</NewEnabled><NewPortMappingDescription>melonDS Netplay</NewPortMappingDescription>"
+                                    "<NewLeaseDuration>3600</NewLeaseDuration>"
+                                    "</u:AddPortMapping></s:Body></s:Envelope>").arg(port).arg(localIp).toUtf8();
+                                QNetworkRequest sreq(ctrlUrl);
+                                sreq.setHeader(QNetworkRequest::ContentTypeHeader, "text/xml; charset=\"utf-8\"");
+                                sreq.setRawHeader("SOAPAction", "\"urn:schemas-upnp-org:service:WANIPConnection:1#AddPortMapping\"");
+                                QNetworkReply* srep = upnpMgr.post(sreq, soap);
+                                QEventLoop el2;
+                                QTimer::singleShot(900, &el2, &QEventLoop::quit);
+                                QObject::connect(srep, &QNetworkReply::finished, &el2, &QEventLoop::quit);
+                                el2.exec();
+                                srep->deleteLater();
+                            }
                         }
+                        rep->deleteLater();
                     }
-                }
-
-                // 2. Discover public endpoint via STUN
-                std::string stunNote;
-                if (DiscoverPublicEndpoint(port, pIp, pPort, stunNote))
-                    pNote = "Online Lobby Active";
-
-                Log("host endpoint pub=%s:%u localPort=%d nat=%s\n", pIp.c_str(), pPort, port, pNote.c_str());
-                {
-                    std::lock_guard<std::mutex> lk(netProbe->mtx);
-                    netProbe->ip = std::move(pIp);
-                    netProbe->port = pPort;
-                    netProbe->note = std::move(pNote);
                 }
                 netProbe->done = true;
             }).detach();
@@ -1521,12 +1791,6 @@ bool Start(const std::string& romPath, std::string& error)
             netProbe->done = true;
             netProbe->applied = true;
         }
-
-        ENetAddress addr;
-        addr.host = ENET_HOST_ANY;
-        addr.port = gPort;
-        gHost = enet_host_create(&addr, kMaxPlayers, 2, 0, 0);
-        if (!gHost) { FinishLoading(); error = "Could not open host socket (another melonDS instance may still be running)."; return false; }
 
         // host save data, sent to every client so all PCs start identically
         gPlayerRomHashes[0] = gRomHash;
@@ -1577,11 +1841,7 @@ bool Start(const std::string& romPath, std::string& error)
                 startBtn->setText(connected >= 2
                     ? QString("Start Game (%1/%2)").arg(connected).arg(maxPlayers)
                     : QString("Waiting for Players (%1/%2)").arg(connected).arg(maxPlayers));
-                setSyncStatus(connected >= maxPlayers
-                    ? "Room full - click Start Game to begin!"
-                    : (connected >= 2
-                        ? "Players ready - click Start Game to begin!"
-                        : QString("Share Room ID \"%1\" with your friends").arg(QString::fromStdString(roomId))));
+                if (gSyncStatusLbl) gSyncStatusLbl->hide();
             }
             else if (!headless)
             {
@@ -1780,10 +2040,9 @@ bool Start(const std::string& romPath, std::string& error)
                 roomEdit->setText(QString::fromStdString(roomId));
             if (hostInfoLbl)
             {
-                hostInfoLbl->setText(QString("<b>%1</b> &nbsp;|&nbsp; %2 &nbsp;|&nbsp; %3")
+                hostInfoLbl->setText(QString("<b>%1</b> &nbsp;|&nbsp; %2")
                     .arg(QString::fromUtf8(gRoomName.c_str()).toHtmlEscaped())
-                    .arg(gPassHash ? "Password" : "Open")
-                    .arg(QString::fromStdString(natNote).toHtmlEscaped()));
+                    .arg(gPassHash ? "Password" : "Open"));
             }
             if (startBtn)
                 QObject::connect(startBtn, &QPushButton::clicked, [&]() { startRequested = true; });
@@ -1797,20 +2056,19 @@ bool Start(const std::string& romPath, std::string& error)
                 if (netProbe->done.load() && !netProbe->applied)
                 {
                     netProbe->applied = true;
+                    if (gHost) SendStunProbesOnSocket(gHost->socket);
+                }
+                if (gStunDone.exchange(false))
+                {
+                    std::lock_guard<std::mutex> lk(gStunMtx);
+                    if (!gStunIp.empty() && gStunPort > 0)
                     {
-                        std::lock_guard<std::mutex> lk(netProbe->mtx);
-                        pubIp = netProbe->ip;
-                        pubPort = netProbe->port;
-                        natNote = netProbe->note;
+                        pubIp = gStunIp;
+                        pubPort = gStunPort;
+                        natNote = "Online Lobby Active";
+                        Log("host stun endpoint pub=%s:%u localPort=%d\n", pubIp.c_str(), pubPort, gPort);
+                        sendLobbyBeacon(false, true);
                     }
-                    if (hostInfoLbl)
-                    {
-                        hostInfoLbl->setText(QString("<b>%1</b> &nbsp;|&nbsp; %2 &nbsp;|&nbsp; %3")
-                            .arg(QString::fromUtf8(gRoomName.c_str()).toHtmlEscaped())
-                            .arg(gPassHash ? "Password" : "Open")
-                            .arg(QString::fromStdString(natNote).toHtmlEscaped()));
-                    }
-                    sendLobbyBeacon(false, true);
                 }
                 pollPunches(connected < maxPlayers && (tick % 2) == 0);
                 sendLobbyPings();
@@ -1911,6 +2169,33 @@ bool Start(const std::string& romPath, std::string& error)
                     }
                     return true;
                 }
+                if (pktType == Msg_ChatMedia)
+                {
+                    u32 fl = r.has(4) ? r.u32_() : 0;
+                    std::string fmt;
+                    if (fl > 0 && fl <= 16 && r.need(fl)) { fmt.assign((const char*)r.p + r.pos, fl); r.pos += fl; }
+                    u32 dl = r.has(4) ? r.u32_() : 0;
+                    if (dl > 0 && dl <= kMaxChatMediaBytes && r.need(dl))
+                    {
+                        std::vector<u8> bytes(r.p + r.pos, r.p + r.pos + dl);
+                        int slot = FindClientSlot(ev.peer);
+                        if (slot > 0)
+                        {
+                            std::string sender = gPlayerNames[slot].empty() ? ("Player " + std::to_string(slot + 1)) : gPlayerNames[slot];
+                            AppendChatMedia(sender, fmt, bytes);
+                            Writer cw;
+                            cw.u8_(Msg_ChatMedia);
+                            cw.u32_((u32)sender.size()); cw.bytes((const u8*)sender.data(), sender.size());
+                            cw.u32_((u32)fmt.size()); cw.bytes((const u8*)fmt.data(), fmt.size());
+                            cw.u32_((u32)bytes.size()); cw.bytes(bytes.data(), bytes.size());
+                            std::lock_guard<std::mutex> lk(gNetMutex);
+                            for (int i = 1; i < kMaxPlayers; i++)
+                                if (gClientPeers[i]) SendTo(gClientPeers[i], cw, true);
+                            if (gHost) enet_host_flush(gHost);
+                        }
+                    }
+                    return true;
+                }
                 if (pktType != Msg_Hello) return true;
                 u32 magic = r.u32_(), ver = r.u32_();
                 u64 rh = r.u64_(), b7 = r.u64_(), b9 = r.u64_(), fw = r.u64_(), ph = r.u64_();
@@ -1996,6 +2281,7 @@ bool Start(const std::string& romPath, std::string& error)
         }, error);
 
         if (lobbyTimer) { lobbyTimer->stop(); lobbyTimer->disconnect(); }
+        if (gHost) gHost->intercept = nullptr;
         sendLobbyBeacon(true);
         if (!ok) { FinishLoading(); return false; }
         if (autoLobby)
@@ -2359,6 +2645,21 @@ bool Start(const std::string& romPath, std::string& error)
                         AppendChatMessage(sender.empty() ? "Player" : sender, msg);
                     }
                 }
+                else if (t == Msg_ChatMedia)
+                {
+                    u32 sl = r.has(4) ? r.u32_() : 0;
+                    std::string sender;
+                    if (sl > 0 && sl <= 64 && r.need(sl)) { sender.assign((const char*)r.p + r.pos, sl); r.pos += sl; }
+                    u32 fl = r.has(4) ? r.u32_() : 0;
+                    std::string fmt;
+                    if (fl > 0 && fl <= 16 && r.need(fl)) { fmt.assign((const char*)r.p + r.pos, fl); r.pos += fl; }
+                    u32 dl = r.has(4) ? r.u32_() : 0;
+                    if (dl > 0 && dl <= kMaxChatMediaBytes && r.need(dl))
+                    {
+                        std::vector<u8> bytes(r.p + r.pos, r.p + r.pos + dl);
+                        AppendChatMedia(sender.empty() ? "Player" : sender, fmt, bytes);
+                    }
+                }
                 else if (t == Msg_LobbyStart)
                 {
                     gNumPlayers = r.u8_();
@@ -2585,6 +2886,7 @@ void Stop()
     FinishLoading();
     gInGameChatLog = nullptr;
     gInGameChatDlg.reset();
+    gChatMovies.clear();
     {
         std::lock_guard<std::mutex> lk(gChatMutex);
         gChatHistory.clear();

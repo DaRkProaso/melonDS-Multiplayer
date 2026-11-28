@@ -30,6 +30,7 @@ namespace NetSync
 const int kLanDiscoveryPort = 7091;
 
 void ApplyCLIOptions(const CLI::CommandLineOptions& opts);
+void ClearConfigured();
 bool Configured();
 bool Active();
 bool Aborted();
