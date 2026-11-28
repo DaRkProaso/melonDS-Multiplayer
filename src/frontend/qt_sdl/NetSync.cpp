@@ -209,6 +209,76 @@ static std::atomic<u32> gLastDesyncFrame{0};
 static std::unique_ptr<QDialog> gSyncDlg;
 static QLabel* gSyncStatusLbl = nullptr;
 static std::atomic<bool> gDlgCanceled{false};
+static std::mutex gChatMutex;
+static std::vector<QString> gChatHistory;
+static QTextEdit* gLobbyChatLog = nullptr;
+static std::unique_ptr<QDialog> gInGameChatDlg;
+static QTextEdit* gInGameChatLog = nullptr;
+static std::chrono::steady_clock::time_point gLastChatSent = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+
+static void AppendChatMessage(const std::string& sender, const std::string& text)
+{
+    if (text.empty()) return;
+    QString s = QString::fromUtf8(sender.c_str()).toHtmlEscaped();
+    QString t = QString::fromUtf8(text.c_str()).toHtmlEscaped();
+    QString line = QString("<b>%1:</b> %2").arg(s, t);
+    {
+        std::lock_guard<std::mutex> lk(gChatMutex);
+        if (gChatHistory.size() >= 200)
+            gChatHistory.erase(gChatHistory.begin());
+        gChatHistory.push_back(line);
+    }
+    if (qApp)
+    {
+        QMetaObject::invokeMethod(qApp, [line]() {
+            if (gLobbyChatLog) gLobbyChatLog->append(line);
+            if (gInGameChatLog) gInGameChatLog->append(line);
+        }, Qt::QueuedConnection);
+    }
+}
+
+static void SendChatMessage(const QString& raw);
+
+void ShowChatWindow()
+{
+    if (!gInGameChatDlg)
+    {
+        gInGameChatDlg = std::make_unique<QDialog>(nullptr, Qt::Window);
+        gInGameChatDlg->setWindowTitle("Multiplayer Chat");
+        gInGameChatDlg->resize(340, 260);
+        auto* v = new QVBoxLayout(gInGameChatDlg.get());
+        gInGameChatLog = new QTextEdit(gInGameChatDlg.get());
+        gInGameChatLog->setReadOnly(true);
+        gInGameChatLog->setPlaceholderText("Lobby chat...");
+        {
+            std::lock_guard<std::mutex> lk(gChatMutex);
+            for (const QString& line : gChatHistory)
+                gInGameChatLog->append(line);
+        }
+        v->addWidget(gInGameChatLog, 1);
+        auto* row = new QHBoxLayout();
+        auto* input = new QLineEdit(gInGameChatDlg.get());
+        input->setMaxLength(160);
+        input->setPlaceholderText("Message...");
+        auto* sendBtn = new QPushButton("Send", gInGameChatDlg.get());
+        sendBtn->setAutoDefault(false);
+        sendBtn->setDefault(false);
+        auto submit = [input]() {
+            QString txt = input->text();
+            if (txt.trimmed().isEmpty()) return;
+            input->clear();
+            SendChatMessage(txt);
+        };
+        QObject::connect(sendBtn, &QPushButton::clicked, submit);
+        QObject::connect(input, &QLineEdit::returnPressed, submit);
+        row->addWidget(input, 1);
+        row->addWidget(sendBtn);
+        v->addLayout(row);
+    }
+    gInGameChatDlg->show();
+    gInGameChatDlg->raise();
+    gInGameChatDlg->activateWindow();
+}
 
 namespace
 {
@@ -239,6 +309,7 @@ QIcon makePlayerAvatarIcon(const std::vector<u8>& pngData, const std::string&, i
 void FinishLoading()
 {
     gSyncStatusLbl = nullptr;
+    gLobbyChatLog = nullptr;
     if (gSyncDlg)
     {
         gSyncDlg->close();
@@ -597,6 +668,40 @@ static void SendTo(ENetPeer* peer, const Writer& w, bool reliable = true)
     enet_peer_send(peer, chan, pkt);
 }
 
+static void SendChatMessage(const QString& raw)
+{
+    QString qmsg = raw.trimmed();
+    if (qmsg.isEmpty()) return;
+    auto now = std::chrono::steady_clock::now();
+    if (now - gLastChatSent < std::chrono::milliseconds(350)) return;
+    gLastChatSent = now;
+
+    std::string msg = qmsg.left(160).toUtf8().toStdString();
+    if (msg.empty()) return;
+    if (gIsHost)
+    {
+        std::string sender = gLocalName.empty() ? "Host" : gLocalName;
+        AppendChatMessage(sender, msg);
+        Writer w;
+        w.u8_(Msg_Chat);
+        w.u32_((u32)sender.size()); w.bytes((const u8*)sender.data(), sender.size());
+        w.u32_((u32)msg.size()); w.bytes((const u8*)msg.data(), msg.size());
+        std::lock_guard<std::mutex> lk(gNetMutex);
+        for (int i = 1; i < kMaxPlayers; i++)
+            if (gClientPeers[i]) SendTo(gClientPeers[i], w, true);
+        if (gHost) enet_host_flush(gHost);
+    }
+    else if (gHostPeer)
+    {
+        Writer w;
+        w.u8_(Msg_Chat);
+        w.u32_((u32)msg.size()); w.bytes((const u8*)msg.data(), msg.size());
+        std::lock_guard<std::mutex> lk(gNetMutex);
+        SendTo(gHostPeer, w, true);
+        if (gHost) enet_host_flush(gHost);
+    }
+}
+
 static void DisableThrottle(ENetPeer* peer)
 {
     if (!peer) return;
@@ -803,6 +908,49 @@ static void HandlePacket(ENetPeer* peer, const u8* data, size_t len)
     case Msg_Ready:
         gReadyCount++;
         Log("READY from a client (%d)\n", gReadyCount.load());
+        break;
+
+    case Msg_Chat:
+        {
+            if (gIsHost)
+            {
+                u32 ml = r.has(4) ? r.u32_() : 0;
+                if (ml > 0 && ml <= 256 && r.need(ml))
+                {
+                    std::string msg((const char*)r.p + r.pos, ml);
+                    int slot = FindClientSlot(peer);
+                    if (slot > 0)
+                    {
+                        std::string sender = gPlayerNames[slot].empty() ? ("Player " + std::to_string(slot + 1)) : gPlayerNames[slot];
+                        AppendChatMessage(sender, msg);
+                        Writer cw;
+                        cw.u8_(Msg_Chat);
+                        cw.u32_((u32)sender.size()); cw.bytes((const u8*)sender.data(), sender.size());
+                        cw.u32_((u32)msg.size()); cw.bytes((const u8*)msg.data(), msg.size());
+                        std::lock_guard<std::mutex> lk(gNetMutex);
+                        for (int i = 1; i < kMaxPlayers; i++)
+                            if (gClientPeers[i]) SendTo(gClientPeers[i], cw, true);
+                        if (gHost) enet_host_flush(gHost);
+                    }
+                }
+            }
+            else
+            {
+                u32 sl = r.has(4) ? r.u32_() : 0;
+                std::string sender;
+                if (sl > 0 && sl <= 64 && r.need(sl))
+                {
+                    sender.assign((const char*)r.p + r.pos, sl);
+                    r.pos += sl;
+                }
+                u32 ml = r.has(4) ? r.u32_() : 0;
+                if (ml > 0 && ml <= 256 && r.need(ml))
+                {
+                    std::string msg((const char*)r.p + r.pos, ml);
+                    AppendChatMessage(sender.empty() ? "Player" : sender, msg);
+                }
+            }
+        }
         break;
     }
 }
@@ -1086,50 +1234,14 @@ bool Start(const std::string& romPath, std::string& error)
     QPushButton* cancelBtn = nullptr;
     QLabel* hostInfoLbl = nullptr;
     QWidget* hostPanel = nullptr;
-    auto lastChatTime = std::chrono::steady_clock::now() - std::chrono::seconds(5);
-
-    auto appendChat = [&](const std::string& sender, const std::string& text)
-    {
-        if (headless || !chatLog || text.empty()) return;
-        QString s = QString::fromUtf8(sender.c_str()).toHtmlEscaped();
-        QString t = QString::fromUtf8(text.c_str()).toHtmlEscaped();
-        chatLog->append(QString("<b>%1:</b> %2").arg(s, t));
-    };
 
     auto sendChatText = [&]()
     {
         if (!chatInput) return;
-        QString qmsg = chatInput->text().trimmed();
-        if (qmsg.isEmpty()) return;
-        auto now = std::chrono::steady_clock::now();
-        if (now - lastChatTime < std::chrono::milliseconds(350)) return;
-        lastChatTime = now;
+        QString qmsg = chatInput->text();
+        if (qmsg.trimmed().isEmpty()) return;
         chatInput->clear();
-
-        std::string msg = qmsg.left(160).toUtf8().toStdString();
-        if (msg.empty()) return;
-        if (gIsHost)
-        {
-            appendChat(gLocalName.empty() ? "Host" : gLocalName, msg);
-            Writer w;
-            w.u8_(Msg_Chat);
-            std::string sender = gLocalName.empty() ? "Host" : gLocalName;
-            w.u32_((u32)sender.size()); w.bytes((const u8*)sender.data(), sender.size());
-            w.u32_((u32)msg.size()); w.bytes((const u8*)msg.data(), msg.size());
-            std::lock_guard<std::mutex> lk(gNetMutex);
-            for (int i = 1; i < kMaxPlayers; i++)
-                if (gClientPeers[i]) SendTo(gClientPeers[i], w, true);
-            if (gHost) enet_host_flush(gHost);
-        }
-        else if (gHostPeer)
-        {
-            Writer w;
-            w.u8_(Msg_Chat);
-            w.u32_((u32)msg.size()); w.bytes((const u8*)msg.data(), msg.size());
-            std::lock_guard<std::mutex> lk(gNetMutex);
-            SendTo(gHostPeer, w, true);
-            if (gHost) enet_host_flush(gHost);
-        }
+        SendChatMessage(qmsg);
     };
 
     auto ensureSyncDialog = [&](bool showHostPanel)
@@ -1199,6 +1311,7 @@ bool Start(const std::string& romPath, std::string& error)
             auto* cv = new QVBoxLayout(chatPanel);
             cv->setContentsMargins(0, 0, 0, 0);
             chatLog = new QTextEdit(chatPanel);
+            gLobbyChatLog = chatLog;
             chatLog->setReadOnly(true);
             chatLog->setMinimumHeight(82);
             chatLog->setMaximumHeight(105);
@@ -1738,7 +1851,7 @@ bool Start(const std::string& romPath, std::string& error)
                         if (slot > 0)
                         {
                             std::string sender = gPlayerNames[slot].empty() ? ("Player " + std::to_string(slot + 1)) : gPlayerNames[slot];
-                            appendChat(sender, msg);
+                            AppendChatMessage(sender, msg);
                             Writer cw;
                             cw.u8_(Msg_Chat);
                             cw.u32_((u32)sender.size()); cw.bytes((const u8*)sender.data(), sender.size());
@@ -2196,7 +2309,7 @@ bool Start(const std::string& romPath, std::string& error)
                     if (ml > 0 && ml <= 256 && r.need(ml))
                     {
                         std::string msg((const char*)r.p + r.pos, ml);
-                        appendChat(sender.empty() ? "Player" : sender, msg);
+                        AppendChatMessage(sender.empty() ? "Player" : sender, msg);
                     }
                 }
                 else if (t == Msg_LobbyStart)
@@ -2423,6 +2536,12 @@ void Stop()
     if (!gConfigured) return;
     Abort();
     FinishLoading();
+    gInGameChatLog = nullptr;
+    gInGameChatDlg.reset();
+    {
+        std::lock_guard<std::mutex> lk(gChatMutex);
+        gChatHistory.clear();
+    }
     gActive = false;
     gNetRun = false;
     if (gNetThread.joinable()) gNetThread.join();

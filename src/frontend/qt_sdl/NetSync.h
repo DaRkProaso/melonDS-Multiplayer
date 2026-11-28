@@ -76,6 +76,7 @@ std::string StatusText();
 int ConsumeLagSlot();
 
 void Log(const char* fmt, ...);
+void ShowChatWindow();
 
 }
 

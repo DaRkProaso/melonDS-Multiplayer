@@ -414,6 +414,12 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             connect(actTopHost, &QAction::triggered, this, &MainWindow::onNPStartHost);
             actTopHost->setEnabled(!NetSync::Active());
 
+            if (NetSync::Active())
+            {
+                QAction* actChat = menu->addAction("Lobby Chat...");
+                connect(actChat, &QAction::triggered, this, []() { NetSync::ShowChatWindow(); });
+            }
+
             menu->addSeparator();
 
             QAction* actNewApp = menu->addAction("Open New Window...");
