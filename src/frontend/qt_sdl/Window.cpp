@@ -439,12 +439,6 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 #endif
                 QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
             });
-
-            menu->addSeparator();
-            QAction* actUpdates = menu->addAction("Check for Updates...");
-            connect(actUpdates, &QAction::triggered, this, [this]() {
-                NetplayLobbyDialog::checkForUpdatesDialog(this);
-            });
         }
         {
             QMenu * menu = menubar->addMenu("System");
@@ -721,6 +715,13 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             actAudioSync = menu->addAction("Audio sync");
             actAudioSync->setCheckable(true);
             connect(actAudioSync, &QAction::triggered, this, &MainWindow::onChangeAudioSync);
+        }
+        {
+            QMenu* menu = menubar->addMenu("Updates");
+            QAction* actUpdates = menu->addAction("Check for Updates...");
+            connect(actUpdates, &QAction::triggered, this, [this]() {
+                NetplayLobbyDialog::checkForUpdatesDialog(this);
+            });
         }
 
         setMenuBar(menubar);
