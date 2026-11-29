@@ -596,33 +596,34 @@ static void startInAppUpdate(QWidget* parent, const QString& tag, const QString&
 #ifdef _WIN32
         QString appDir = QCoreApplication::applicationDirPath();
         QString appExe = QCoreApplication::applicationFilePath();
-        QString ps1Path = QDir(tmpDir).filePath(QString("melonds_update_%1.ps1").arg(pid));
-        QFile ps1(ps1Path);
-        if (ps1.open(QIODevice::WriteOnly | QIODevice::Text))
+        QString batPath = QDir(tmpDir).filePath(QString("melonds_update_%1.bat").arg(pid));
+        QFile bat(batPath);
+        if (bat.open(QIODevice::WriteOnly | QIODevice::Text))
         {
-            auto q = [](QString s) { return s.replace("'", "''"); };
             QString script = QString(
-                "$ErrorActionPreference = 'Stop'\n"
-                "try { Wait-Process -Id %1 -Timeout 15 -ErrorAction SilentlyContinue } catch {}\n"
-                "Start-Sleep -Milliseconds 350\n"
-                "$ext = '%2'\n"
-                "if (Test-Path $ext) { Remove-Item $ext -Recurse -Force }\n"
-                "Expand-Archive -Path '%3' -DestinationPath $ext -Force\n"
-                "Copy-Item -Path \"$ext\\*\" -Destination '%4' -Recurse -Force\n"
-                "Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue\n"
-                "Remove-Item '%3' -Force -ErrorAction SilentlyContinue\n"
-                "Remove-Item '%5' -Force -ErrorAction SilentlyContinue\n"
-                "Start-Process -FilePath '%6' -WorkingDirectory '%4'\n")
+                "@echo off\r\n"
+                "echo Updating melonDS... Please wait...\r\n"
+                "setlocal\r\n"
+                "set RETRIES=0\r\n"
+                ":wait_loop\r\n"
+                "timeout /t 1 /nobreak >nul 2>&1\r\n"
+                "tasklist /fi \"PID eq %1\" 2>nul | findstr /i \"%1\" >nul\r\n"
+                "if not errorlevel 1 (\r\n"
+                "    set /a RETRIES+=1\r\n"
+                "    if %RETRIES% lss 15 goto wait_loop\r\n"
+                ")\r\n"
+                "tar -xf \"%2\" -C \"%3\"\r\n"
+                "del /f /q \"%2\" >nul 2>&1\r\n"
+                "cd /d \"%3\"\r\n"
+                "start \"\" \"%4\"\r\n"
+                "(goto) 2>nul & del \"%~f0\"\r\n")
                 .arg(pid)
-                .arg(q(QDir::toNativeSeparators(extractDir)))
-                .arg(q(QDir::toNativeSeparators(zipPath)))
-                .arg(q(QDir::toNativeSeparators(appDir)))
-                .arg(q(QDir::toNativeSeparators(ps1Path)))
-                .arg(q(QDir::toNativeSeparators(appExe)));
-            ps1.write(script.toUtf8());
-            ps1.close();
-            launched = QProcess::startDetached("powershell.exe",
-                {"-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", ps1Path});
+                .arg(QDir::toNativeSeparators(zipPath))
+                .arg(QDir::toNativeSeparators(appDir))
+                .arg(QDir::toNativeSeparators(appExe));
+            bat.write(script.toLatin1());
+            bat.close();
+            launched = QProcess::startDetached("cmd.exe", {"/c", batPath});
         }
 #elif defined(__APPLE__)
         QString appBundle = QDir(QCoreApplication::applicationDirPath() + "/../..").canonicalPath();
