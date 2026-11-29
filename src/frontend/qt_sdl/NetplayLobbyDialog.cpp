@@ -497,6 +497,14 @@ static void fetchLatestRelease(QObject* ctx, Callback cb)
 
 static void startInAppUpdate(QWidget* parent, const QString& tag, const QString& assetUrl, const QString& htmlUrl)
 {
+#ifdef _WIN32
+    Q_UNUSED(parent);
+    Q_UNUSED(tag);
+    QString target = !htmlUrl.isEmpty() ? htmlUrl : assetUrl;
+    if (!target.isEmpty())
+        QDesktopServices::openUrl(QUrl(target));
+    return;
+#else
     if (assetUrl.isEmpty())
     {
         if (!htmlUrl.isEmpty())
@@ -593,39 +601,7 @@ static void startInAppUpdate(QWidget* parent, const QString& tag, const QString&
 
         qint64 pid = QCoreApplication::applicationPid();
         bool launched = false;
-#ifdef _WIN32
-        QString appDir = QCoreApplication::applicationDirPath();
-        QString appExe = QCoreApplication::applicationFilePath();
-        QString batPath = QDir(tmpDir).filePath(QString("melonds_update_%1.bat").arg(pid));
-        QFile bat(batPath);
-        if (bat.open(QIODevice::WriteOnly | QIODevice::Text))
-        {
-            QString script = QString(
-                "@echo off\r\n"
-                "echo Updating melonDS... Please wait...\r\n"
-                "setlocal\r\n"
-                "set RETRIES=0\r\n"
-                ":wait_loop\r\n"
-                "timeout /t 1 /nobreak >nul 2>&1\r\n"
-                "tasklist /fi \"PID eq %1\" 2>nul | findstr /i \"%1\" >nul\r\n"
-                "if not errorlevel 1 (\r\n"
-                "    set /a RETRIES+=1\r\n"
-                "    if %RETRIES% lss 15 goto wait_loop\r\n"
-                ")\r\n"
-                "tar -xf \"%2\" -C \"%3\"\r\n"
-                "del /f /q \"%2\" >nul 2>&1\r\n"
-                "cd /d \"%3\"\r\n"
-                "start \"\" \"%4\"\r\n"
-                "(goto) 2>nul & del \"%~f0\"\r\n")
-                .arg(pid)
-                .arg(QDir::toNativeSeparators(zipPath))
-                .arg(QDir::toNativeSeparators(appDir))
-                .arg(QDir::toNativeSeparators(appExe));
-            bat.write(script.toLatin1());
-            bat.close();
-            launched = QProcess::startDetached("cmd.exe", {"/c", batPath});
-        }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         QString appBundle = QDir(QCoreApplication::applicationDirPath() + "/../..").canonicalPath();
         QString shPath = QDir(tmpDir).filePath(QString("melonds_update_%1.sh").arg(pid));
         QFile sh(shPath);
@@ -667,6 +643,7 @@ static void startInAppUpdate(QWidget* parent, const QString& tag, const QString&
     dlg.exec();
     if (installed)
         QCoreApplication::quit();
+#endif
 }
 
 void NetplayLobbyDialog::checkForUpdates()

@@ -814,6 +814,87 @@ bool Load()
     return true;
 }
 
+struct PreservedKey
+{
+    std::string Path;
+    bool Exists;
+    toml::value Value;
+};
+static std::vector<PreservedKey> PreservedKeys;
+
+static toml::value* FindTomlNode(toml::value& root, const std::string& path, bool create)
+{
+    toml::value* node = &root;
+    std::string rem = path;
+    size_t sep;
+    while ((sep = rem.find('.')) != std::string::npos)
+    {
+        std::string part = rem.substr(0, sep);
+        if (!node->is_table())
+        {
+            if (!create) return nullptr;
+            *node = toml::table();
+        }
+        auto& tbl = node->as_table();
+        auto it = tbl.find(part);
+        if (it == tbl.end())
+        {
+            if (!create) return nullptr;
+            node = &tbl[part];
+        }
+        else
+        {
+            node = &it->second;
+        }
+        rem = rem.substr(sep + 1);
+    }
+    if (!node->is_table())
+    {
+        if (!create) return nullptr;
+        *node = toml::table();
+    }
+    auto& tbl = node->as_table();
+    auto it = tbl.find(rem);
+    if (it == tbl.end())
+    {
+        if (!create) return nullptr;
+        return &tbl[rem];
+    }
+    return &it->second;
+}
+
+static void EraseTomlNode(toml::value& root, const std::string& path)
+{
+    toml::value* node = &root;
+    std::string rem = path;
+    size_t sep;
+    while ((sep = rem.find('.')) != std::string::npos)
+    {
+        std::string part = rem.substr(0, sep);
+        if (!node->is_table()) return;
+        auto& tbl = node->as_table();
+        auto it = tbl.find(part);
+        if (it == tbl.end()) return;
+        node = &it->second;
+        rem = rem.substr(sep + 1);
+    }
+    if (node->is_table())
+        node->as_table().erase(rem);
+}
+
+void PreserveGlobalKeys(const std::vector<std::string>& keys)
+{
+    PreservedKeys.clear();
+    for (const std::string& k : keys)
+    {
+        toml::value* n = FindTomlNode(RootTable, k, false);
+        if (n)
+            PreservedKeys.push_back({k, true, *n});
+        else
+            PreservedKeys.push_back({k, false, toml::value()});
+    }
+}
+
 void Save()
 {
     auto cfgpath = Platform::GetLocalFilePath(kConfigFile);
@@ -822,7 +903,27 @@ void Save()
 
     std::ofstream file;
     file.open(std::filesystem::u8path(cfgpath), std::ofstream::out | std::ofstream::trunc);
-    file << RootTable;
+    if (PreservedKeys.empty())
+    {
+        file << RootTable;
+    }
+    else
+    {
+        toml::value out = RootTable;
+        for (const auto& pk : PreservedKeys)
+        {
+            if (pk.Exists)
+            {
+                if (toml::value* n = FindTomlNode(out, pk.Path, true))
+                    *n = pk.Value;
+            }
+            else
+            {
+                EraseTomlNode(out, pk.Path);
+            }
+        }
+        file << out;
+    }
     file.close();
 }
 

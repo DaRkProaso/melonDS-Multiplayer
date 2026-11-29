@@ -469,6 +469,15 @@ int main(int argc, char** argv)
             resolveSidecar("DS.BIOS7Path", "bios7.bin");
             resolveSidecar("DS.BIOS9Path", "bios9.bin");
             resolveSidecar("DS.FirmwarePath", "firmware.bin");
+            Config::PreserveGlobalKeys({
+                "Emu.DirectBoot", "Emu.ExternalBIOSEnable", "Emu.ConsoleType",
+                "Mic.InputType", "MP.RecvTimeout", "MP.AudioMode",
+                "Audio.Interpolation", "Audio.BitDepth",
+                "3D.Renderer", "3D.Soft.Threaded",
+                "AudioSync", "LimitFPS", "PauseLostFocus",
+                "JIT.Enable", "JIT.MaxBlockSize", "JIT.LiteralOptimisations",
+                "JIT.BranchOptimisations", "JIT.FastMemory"
+            });
             g.SetBool("Emu.DirectBoot", true);
             g.SetBool("Emu.ExternalBIOSEnable", true);
             g.SetInt("Emu.ConsoleType", 0);
