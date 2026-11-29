@@ -52,11 +52,13 @@
 #include <QPainterPath>
 #include <QPixmap>
 #include <QProcess>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
@@ -67,7 +69,9 @@
 static const char* kDefaultLobbyUrl = "http://92.5.184.40:8787";
 static const char* kOldDefaultLobbyUrl = "https://melonds-lobby.crackobdi.workers.dev";
 static const char* kPrivatePrefix = "__priv__:";
-static const char* kAppVersion = "v1.3.1";
+static const char* kAppVersion = "v1.4";
+
+static void startInAppUpdate(QWidget* parent, const QString& tag, const QString& assetUrl, const QString& htmlUrl);
 
 static QList<int> parseVersionNums(const QString& tag)
 {
@@ -255,9 +259,9 @@ NetplayLobbyDialog::NetplayLobbyDialog(QWidget* parent, int initialTab)
     lblUpdate = new QLabel(updateBar);
     lblUpdate->setWordWrap(true);
     lblUpdate->setStyleSheet("color: #2ecc71; font-weight: bold;");
-    auto* btnUpdate = new QPushButton("Download", updateBar);
+    auto* btnUpdate = new QPushButton("Update Now", updateBar);
     connect(btnUpdate, &QPushButton::clicked, this, [this]() {
-        if (!updateUrl.isEmpty()) QDesktopServices::openUrl(QUrl(updateUrl));
+        startInAppUpdate(this, updateTag, updateAssetUrl, updateUrl);
     });
     updRow->addWidget(lblUpdate, 1);
     updRow->addWidget(btnUpdate);
@@ -452,13 +456,13 @@ static void fetchLatestRelease(QObject* ctx, Callback cb)
         mgr->deleteLater();
         if (reply->error() != QNetworkReply::NoError)
         {
-            cb(false, QString(), QString(), QString(), reply->errorString());
+            cb(false, QString(), QString(), QString(), QString(), reply->errorString());
             return;
         }
         QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
         if (!doc.isObject())
         {
-            cb(false, QString(), QString(), QString(), "Invalid server response.");
+            cb(false, QString(), QString(), QString(), QString(), "Invalid server response.");
             return;
         }
         QJsonObject obj = doc.object();
@@ -466,16 +470,211 @@ static void fetchLatestRelease(QObject* ctx, Callback cb)
         QString url = obj.value("html_url").toString().trimmed();
         if (url.isEmpty())
             url = "https://github.com/hydr0fx/melonDS-Multiplayer/releases/latest";
+        QString assetUrl;
+#ifdef _WIN32
+        const QString wantedAsset = "melonDS-Multiplayer-Windows.zip";
+#elif defined(__APPLE__)
+        const QString wantedAsset = "melonDS-Multiplayer-macOS.zip";
+#else
+        const QString wantedAsset;
+#endif
+        if (!wantedAsset.isEmpty())
+        {
+            for (const QJsonValue& v : obj.value("assets").toArray())
+            {
+                QJsonObject a = v.toObject();
+                if (a.value("name").toString() == wantedAsset)
+                {
+                    assetUrl = a.value("browser_download_url").toString().trimmed();
+                    break;
+                }
+            }
+        }
         QString notes = formatReleaseNotes(obj.value("body").toString());
-        cb(true, tag, url, notes, QString());
+        cb(true, tag, url, assetUrl, notes, QString());
     });
+}
+
+static void startInAppUpdate(QWidget* parent, const QString& tag, const QString& assetUrl, const QString& htmlUrl)
+{
+    if (assetUrl.isEmpty())
+    {
+        if (!htmlUrl.isEmpty())
+            QDesktopServices::openUrl(QUrl(htmlUrl));
+        return;
+    }
+
+    QDialog dlg(parent);
+    dlg.setWindowTitle(QString("Updating to %1").arg(tag));
+    dlg.setModal(true);
+    dlg.setFixedWidth(400);
+
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* statusLbl = new QLabel("Connecting...", &dlg);
+    auto* bar = new QProgressBar(&dlg);
+    bar->setRange(0, 0);
+    auto* cancelBtn = new QPushButton("Cancel", &dlg);
+    layout->addWidget(statusLbl);
+    layout->addWidget(bar);
+    layout->addWidget(cancelBtn, 0, Qt::AlignRight);
+
+    QString tmpDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    QString zipPath = QDir(tmpDir).filePath(QString("melonDS_update_%1.zip").arg(QCoreApplication::applicationPid()));
+    QString extractDir = QDir(tmpDir).filePath(QString("melonDS_extract_%1").arg(QCoreApplication::applicationPid()));
+    QFile::remove(zipPath);
+
+    auto* outFile = new QFile(zipPath, &dlg);
+    if (!outFile->open(QIODevice::WriteOnly))
+    {
+        QMessageBox::warning(parent, "Update Failed", "Could not create temporary update file.");
+        return;
+    }
+
+    auto* mgr = new QNetworkAccessManager(&dlg);
+    QNetworkRequest req((QUrl(assetUrl)));
+    req.setRawHeader("User-Agent", "melonDS-Multiplayer");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply* reply = mgr->get(req);
+
+    bool canceled = false;
+    QObject::connect(cancelBtn, &QPushButton::clicked, &dlg, [&]() {
+        canceled = true;
+        reply->abort();
+        dlg.reject();
+    });
+
+    QObject::connect(reply, &QNetworkReply::readyRead, &dlg, [reply, outFile]() {
+        if (outFile->isOpen())
+            outFile->write(reply->readAll());
+    });
+
+    QObject::connect(reply, &QNetworkReply::downloadProgress, &dlg, [bar, statusLbl](qint64 rec, qint64 tot) {
+        if (tot > 0)
+        {
+            bar->setRange(0, 100);
+            int pct = (int)((rec * 100) / tot);
+            bar->setValue(pct);
+            statusLbl->setText(QString("Downloading... %1% (%2 / %3 MB)")
+                .arg(pct)
+                .arg(rec / (1024.0 * 1024.0), 0, 'f', 1)
+                .arg(tot / (1024.0 * 1024.0), 0, 'f', 1));
+        }
+        else
+        {
+            bar->setRange(0, 0);
+            statusLbl->setText(QString("Downloading... %1 MB").arg(rec / (1024.0 * 1024.0), 0, 'f', 1));
+        }
+    });
+
+    bool installed = false;
+    QObject::connect(reply, &QNetworkReply::finished, &dlg, [&]() {
+        if (outFile->isOpen())
+        {
+            outFile->write(reply->readAll());
+            outFile->close();
+        }
+        if (canceled)
+        {
+            QFile::remove(zipPath);
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError || QFileInfo(zipPath).size() < 1024 * 1024)
+        {
+            QString err = reply->errorString();
+            QFile::remove(zipPath);
+            QMessageBox::warning(&dlg, "Update Failed", QString("Download failed: %1").arg(err));
+            dlg.reject();
+            return;
+        }
+
+        bar->setRange(0, 0);
+        statusLbl->setText("Installing update & restarting...");
+        QCoreApplication::processEvents();
+
+        qint64 pid = QCoreApplication::applicationPid();
+        bool launched = false;
+#ifdef _WIN32
+        QString appDir = QCoreApplication::applicationDirPath();
+        QString appExe = QCoreApplication::applicationFilePath();
+        QString ps1Path = QDir(tmpDir).filePath(QString("melonds_update_%1.ps1").arg(pid));
+        QFile ps1(ps1Path);
+        if (ps1.open(QIODevice::WriteOnly | QIODevice::Text))
+        {
+            auto q = [](QString s) { return s.replace("'", "''"); };
+            QString script = QString(
+                "$ErrorActionPreference = 'Stop'\n"
+                "try { Wait-Process -Id %1 -Timeout 15 -ErrorAction SilentlyContinue } catch {}\n"
+                "Start-Sleep -Milliseconds 350\n"
+                "$ext = '%2'\n"
+                "if (Test-Path $ext) { Remove-Item $ext -Recurse -Force }\n"
+                "Expand-Archive -Path '%3' -DestinationPath $ext -Force\n"
+                "Copy-Item -Path \"$ext\\*\" -Destination '%4' -Recurse -Force\n"
+                "Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue\n"
+                "Remove-Item '%3' -Force -ErrorAction SilentlyContinue\n"
+                "Remove-Item '%5' -Force -ErrorAction SilentlyContinue\n"
+                "Start-Process -FilePath '%6' -WorkingDirectory '%4'\n")
+                .arg(pid)
+                .arg(q(QDir::toNativeSeparators(extractDir)))
+                .arg(q(QDir::toNativeSeparators(zipPath)))
+                .arg(q(QDir::toNativeSeparators(appDir)))
+                .arg(q(QDir::toNativeSeparators(ps1Path)))
+                .arg(q(QDir::toNativeSeparators(appExe)));
+            ps1.write(script.toUtf8());
+            ps1.close();
+            launched = QProcess::startDetached("powershell.exe",
+                {"-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", ps1Path});
+        }
+#elif defined(__APPLE__)
+        QString appBundle = QDir(QCoreApplication::applicationDirPath() + "/../..").canonicalPath();
+        QString shPath = QDir(tmpDir).filePath(QString("melonds_update_%1.sh").arg(pid));
+        QFile sh(shPath);
+        if (sh.open(QIODevice::WriteOnly | QIODevice::Text))
+        {
+            auto q = [](QString s) { return s.replace("'", "'\\''"); };
+            QString script = QString(
+                "while kill -0 %1 2>/dev/null; do sleep 0.2; done\n"
+                "rm -rf '%2'\n"
+                "ditto -xk '%3' '%2'\n"
+                "if [ -d '%2/melonDS.app' ]; then\n"
+                "  rm -rf '%4'\n"
+                "  cp -R '%2/melonDS.app' '%4'\n"
+                "  xattr -cr '%4'\n"
+                "fi\n"
+                "rm -rf '%2' '%3' '%5'\n"
+                "open '%4'\n")
+                .arg(pid)
+                .arg(q(extractDir))
+                .arg(q(zipPath))
+                .arg(q(appBundle))
+                .arg(q(shPath));
+            sh.write(script.toUtf8());
+            sh.close();
+            launched = QProcess::startDetached("/bin/sh", {shPath});
+        }
+#endif
+        if (!launched)
+        {
+            QFile::remove(zipPath);
+            QMessageBox::warning(&dlg, "Update Failed", "Could not start the updater script.");
+            dlg.reject();
+            return;
+        }
+        installed = true;
+        dlg.accept();
+    });
+
+    dlg.exec();
+    if (installed)
+        QCoreApplication::quit();
 }
 
 void NetplayLobbyDialog::checkForUpdates()
 {
-    fetchLatestRelease(this, [this](bool ok, const QString& tag, const QString& url, const QString& notes, const QString&) {
+    fetchLatestRelease(this, [this](bool ok, const QString& tag, const QString& url, const QString& assetUrl, const QString& notes, const QString&) {
         if (!ok || tag.isEmpty() || !isNewerVersion(tag, QString::fromLatin1(kAppVersion))) return;
+        updateTag = tag;
         updateUrl = url;
+        updateAssetUrl = assetUrl;
         QString msg = QString("Update available: %1 (current: %2)").arg(tag, QString::fromLatin1(kAppVersion));
         if (!notes.isEmpty())
             msg += "\n" + notes;
@@ -484,23 +683,23 @@ void NetplayLobbyDialog::checkForUpdates()
     });
 }
 
-static void showUpdatePrompt(QWidget* parent, const QString& tag, const QString& url, const QString& notes)
+static void showUpdatePrompt(QWidget* parent, const QString& tag, const QString& url, const QString& assetUrl, const QString& notes)
 {
     QString text = QString("New version %1 is available (current: %2).").arg(tag, QString::fromLatin1(kAppVersion));
     if (!notes.isEmpty())
         text += "\n\n" + notes;
     QMessageBox box(QMessageBox::Information, "Update Available", text, QMessageBox::NoButton, parent);
-    QPushButton* dlBtn = box.addButton("Download", QMessageBox::AcceptRole);
+    QPushButton* dlBtn = box.addButton("Update Now", QMessageBox::AcceptRole);
     box.addButton("Later", QMessageBox::RejectRole);
     box.exec();
     if (box.clickedButton() == dlBtn)
-        QDesktopServices::openUrl(QUrl(url));
+        startInAppUpdate(parent, tag, assetUrl, url);
 }
 
 void NetplayLobbyDialog::checkForUpdatesDialog(QWidget* parent)
 {
     QObject* ctx = parent ? static_cast<QObject*>(parent) : static_cast<QObject*>(qApp);
-    fetchLatestRelease(ctx, [parent](bool ok, const QString& tag, const QString& url, const QString& notes, const QString& err) {
+    fetchLatestRelease(ctx, [parent](bool ok, const QString& tag, const QString& url, const QString& assetUrl, const QString& notes, const QString& err) {
         if (!ok)
         {
             QMessageBox::warning(parent, "Check for Updates",
@@ -513,7 +712,7 @@ void NetplayLobbyDialog::checkForUpdatesDialog(QWidget* parent)
                 QString("You are on the latest version (%1).").arg(QString::fromLatin1(kAppVersion)));
             return;
         }
-        showUpdatePrompt(parent, tag, url, notes);
+        showUpdatePrompt(parent, tag, url, assetUrl, notes);
     });
 }
 
@@ -523,9 +722,9 @@ void NetplayLobbyDialog::checkForUpdatesSilent(QWidget* parent)
     if (alreadyChecked) return;
     alreadyChecked = true;
     QObject* ctx = parent ? static_cast<QObject*>(parent) : static_cast<QObject*>(qApp);
-    fetchLatestRelease(ctx, [parent](bool ok, const QString& tag, const QString& url, const QString& notes, const QString&) {
+    fetchLatestRelease(ctx, [parent](bool ok, const QString& tag, const QString& url, const QString& assetUrl, const QString& notes, const QString&) {
         if (!ok || tag.isEmpty() || !isNewerVersion(tag, QString::fromLatin1(kAppVersion))) return;
-        showUpdatePrompt(parent, tag, url, notes);
+        showUpdatePrompt(parent, tag, url, assetUrl, notes);
     });
 }
 

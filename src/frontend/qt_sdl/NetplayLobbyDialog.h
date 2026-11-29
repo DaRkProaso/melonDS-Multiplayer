@@ -97,7 +97,9 @@ private:
 
     QWidget* updateBar = nullptr;
     QLabel* lblUpdate = nullptr;
+    QString updateTag;
     QString updateUrl;
+    QString updateAssetUrl;
 
     // Shown only when BIOS/Firmware or ROM are missing
     QWidget* missingBar = nullptr;
