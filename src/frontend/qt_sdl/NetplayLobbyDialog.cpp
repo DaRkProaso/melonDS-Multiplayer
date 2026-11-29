@@ -67,7 +67,7 @@
 static const char* kDefaultLobbyUrl = "http://92.5.184.40:8787";
 static const char* kOldDefaultLobbyUrl = "https://melonds-lobby.crackobdi.workers.dev";
 static const char* kPrivatePrefix = "__priv__:";
-static const char* kAppVersion = "v1.3";
+static const char* kAppVersion = "v1.3.1";
 
 static QList<int> parseVersionNums(const QString& tag)
 {

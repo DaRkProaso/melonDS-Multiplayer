@@ -418,6 +418,11 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             {
                 QAction* actChat = menu->addAction("Lobby Chat...");
                 connect(actChat, &QAction::triggered, this, []() { NetSync::ShowChatWindow(); });
+
+                QAction* actBackLobby = menu->addAction("Back to Lobby...");
+                connect(actBackLobby, &QAction::triggered, this, [this]() {
+                    onStop();
+                });
             }
 
             menu->addSeparator();
@@ -1772,6 +1777,30 @@ void MainWindow::onReset()
 
 void MainWindow::onStop()
 {
+    if (NetSync::Active())
+    {
+        NetSync::Abort();
+        for (EmuInstance* inst : emuInstances)
+        {
+            if (inst && inst->getEmuThread()->emuIsActive())
+                inst->getEmuThread()->emuStop(false);
+        }
+        NetSync::Stop();
+        NetSync::ClearConfigured();
+        qputenv("MELONDS_OPEN_DIALOG", "join");
+#ifdef __APPLE__
+        QDir d(QCoreApplication::applicationDirPath());
+        if (d.cd("..") && d.cd("..") && d.dirName().endsWith(".app"))
+            QProcess::startDetached("open", {"-n", d.absolutePath()});
+        else
+            QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
+#else
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), {});
+#endif
+        QCoreApplication::quit();
+        return;
+    }
+
     if (!emuThread->emuIsActive()) return;
 
     emuThread->emuStop(true);

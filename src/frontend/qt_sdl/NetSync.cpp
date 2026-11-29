@@ -773,10 +773,26 @@ static std::string RomBaseName(const std::string& path)
 static void LoadLocalSave(const std::string& romPath, std::vector<u8>& out)
 {
     out.clear();
-    std::string sav = romPath;
-    size_t dot = sav.find_last_of('.');
-    if (dot != std::string::npos) sav = sav.substr(0, dot);
-    sav += ".sav";
+    std::string romFile = RomBaseName(romPath);
+    size_t dot = romFile.find_last_of('.');
+    std::string savFileName = (dot != std::string::npos) ? (romFile.substr(0, dot) + ".sav") : (romFile + ".sav");
+
+    std::string sav;
+    QString saveDir = Config::GetLocalTable(0).GetQString("SaveFilePath").trimmed();
+    if (!saveDir.isEmpty())
+    {
+        QString candidate = QDir(saveDir).filePath(QString::fromStdString(savFileName));
+        if (QFileInfo::exists(candidate))
+            sav = candidate.toStdString();
+    }
+    if (sav.empty())
+    {
+        sav = romPath;
+        size_t pdot = sav.find_last_of('.');
+        if (pdot != std::string::npos) sav = sav.substr(0, pdot);
+        sav += ".sav";
+    }
+
     HashFile(sav, &out);
     if (out.size() > kMaxSaveBytes)
     {
