@@ -447,8 +447,8 @@ void EmuThread::run()
                     }
                 }
 
-                if (NetSync::IsHost() && emuInstances[0] && emuInstances[0]->ndsSave)
-                    emuInstances[0]->ndsSave->CheckFlush();
+                if (myslot >= 0 && myslot < 4 && emuInstances[myslot] && emuInstances[myslot]->ndsSave)
+                    emuInstances[myslot]->ndsSave->CheckFlush();
             }
             else
             {
