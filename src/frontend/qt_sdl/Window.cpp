@@ -1778,9 +1778,15 @@ void MainWindow::onReset()
 
 void MainWindow::onStop()
 {
-    if (NetSync::Active())
+    if (NetSync::Active() || NetSync::Configured())
     {
         NetSync::Abort();
+        if (emuInstance && emuInstance->getEmuThread())
+        {
+            emuInstance->getEmuThread()->emuExit();
+            emuInstance->getEmuThread()->wait();
+        }
+        NetSync::Stop();
         qputenv("MELONDS_OPEN_DIALOG", "join");
 #ifdef __APPLE__
         QDir d(QCoreApplication::applicationDirPath());

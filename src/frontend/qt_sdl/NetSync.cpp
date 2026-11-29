@@ -1306,6 +1306,16 @@ static void NetThreadFunc()
 
 // ---------- handshake ----------
 
+static void DisableSocketInherit(ENetHost* host)
+{
+#ifdef _WIN32
+    if (host && host->socket != ENET_SOCKET_NULL)
+        SetHandleInformation((HANDLE)(uintptr_t)host->socket, HANDLE_FLAG_INHERIT, 0);
+#else
+    (void)host;
+#endif
+}
+
 static bool PumpUntil(std::function<bool()> canceled, std::function<bool(ENetEvent&)> onEvent, std::function<bool()> done, std::string& error)
 {
     if (!QCoreApplication::instance())
@@ -1715,6 +1725,7 @@ bool Start(const std::string& romPath, std::string& error)
         addr.port = gPort;
         gHost = enet_host_create(&addr, kMaxPlayers, 2, 0, 0);
         if (!gHost) { FinishLoading(); error = "Could not open host socket (another melonDS instance may still be running)."; return false; }
+        DisableSocketInherit(gHost);
 
         gStunDone = false;
         gHost->intercept = StunIntercept;
@@ -2470,6 +2481,7 @@ bool Start(const std::string& romPath, std::string& error)
                 localBind.host = ENET_HOST_ANY;
                 localBind.port = cLocalPort;
                 gHost = enet_host_create(&localBind, 1, 2, 0, 0);
+                DisableSocketInherit(gHost);
                 if (gHost)
                 {
                     std::string targetRoomId = gCliRoomId;
@@ -2518,6 +2530,7 @@ bool Start(const std::string& romPath, std::string& error)
 
         if (!gHost) gHost = enet_host_create(nullptr, 1, 2, 0, 0);
         if (!gHost) { FinishLoading(); error = "Could not create network client."; return false; }
+        DisableSocketInherit(gHost);
 
         LoadLocalSave(romPath, gLocalSave);
 
@@ -2925,6 +2938,7 @@ void Stop()
     SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
     timeEndPeriod(1);
 #endif
+    gConfigured = false;
     Log("stopped\n");
 }
 
