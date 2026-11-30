@@ -486,7 +486,6 @@ int main(int argc, char** argv)
             g.SetInt("MP.AudioMode", 0);
             g.SetInt("Audio.Interpolation", 1);
             g.SetInt("Audio.BitDepth", 2);
-            g.SetInt("3D.Renderer", 0);
             g.SetBool("3D.Soft.Threaded", true);
             g.SetBool("AudioSync", false);
             g.SetBool("LimitFPS", true);
@@ -512,7 +511,6 @@ int main(int argc, char** argv)
             g.SetInt("JIT.MaxBlockSize", 32);
             g.SetBool("JIT.LiteralOptimisations", true);
             g.SetBool("JIT.BranchOptimisations", true);
-            g.SetBool("JIT.FastMemory", false);
         }
         setMPInterface(MPInterface_Deterministic);
 
