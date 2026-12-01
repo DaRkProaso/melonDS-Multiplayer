@@ -22,6 +22,7 @@
 #include <inttypes.h>
 #include <iostream>
 #include <fstream>
+#include <sstream>
 #include <filesystem>
 #include <regex>
 #include "toml/toml.hpp"
@@ -895,20 +896,30 @@ void PreserveGlobalKeys(const std::vector<std::string>& keys)
     }
 }
 
+// A table loaded from "[a.b]" without an "[a]" header is "implicit", and toml11 refuses to
+// write it once a plain value is added to it (e.g. Instance1.JoystickID): give every such
+// table its own [header] so the config can always be saved.
+static void MakeTablesExplicit(toml::value& v)
+{
+    if (!v.is_table()) return;
+    if (v.as_table_fmt().fmt == toml::table_format::implicit)
+        v.as_table_fmt().fmt = toml::table_format::multiline;
+    for (auto& kv : v.as_table())
+        MakeTablesExplicit(kv.second);
+}
+
 void Save()
 {
     auto cfgpath = Platform::GetLocalFilePath(kConfigFile);
     if (!Platform::CheckFileWritable(cfgpath))
         return;
 
-    std::ofstream file;
-    file.open(std::filesystem::u8path(cfgpath), std::ofstream::out | std::ofstream::trunc);
-    if (PreservedKeys.empty())
+    // Serialize in memory first: if that fails, the existing file is left untouched
+    // (before, the file was truncated first and an exception here left it empty).
+    std::string text;
+    try
     {
-        file << RootTable;
-    }
-    else
-    {
+        std::ostringstream ss;
         toml::value out = RootTable;
         for (const auto& pk : PreservedKeys)
         {
@@ -922,9 +933,42 @@ void Save()
                 EraseTomlNode(out, pk.Path);
             }
         }
-        file << out;
+        MakeTablesExplicit(out);
+        ss << out;
+        text = ss.str();
     }
-    file.close();
+    catch (const std::exception& e)
+    {
+        Platform::Log(Platform::LogLevel::Error, "Config: not saving %s: %s\n", cfgpath.c_str(), e.what());
+        fflush(stdout);
+        return;
+    }
+
+    // Write a temporary file and swap it in, so a crash mid-write can't leave an empty config.
+    auto path = std::filesystem::u8path(cfgpath);
+    auto tmppath = std::filesystem::u8path(cfgpath + ".tmp");
+    {
+        std::ofstream file(tmppath, std::ofstream::out | std::ofstream::trunc);
+        file << text;
+        file.close();
+        if (!file)
+        {
+            std::error_code ec;
+            std::filesystem::remove(tmppath, ec);
+            Platform::Log(Platform::LogLevel::Error, "Config: could not write %s\n", cfgpath.c_str());
+            return;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmppath, path, ec);
+    if (ec)
+    {
+        // fall back to overwriting in place
+        std::ofstream file(path, std::ofstream::out | std::ofstream::trunc);
+        file << text;
+        file.close();
+        std::filesystem::remove(tmppath, ec);
+    }
 }
 
 

@@ -143,8 +143,10 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
     emuThread->start();
 
     // if any extra windows were saved as enabled, open them
+    // (NetSync: not for the other players' hidden instances, they are never shown)
     for (int i = 1; i < kMaxWindows; i++)
     {
+        if (NetSync::Configured() && instanceID != NetSync::LocalSlot()) break;
         std::string key = "Window" + std::to_string(i) + ".Enabled";
         bool enable = localCfg.GetBool(key);
         if (enable)
@@ -154,6 +156,11 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
 
 EmuInstance::~EmuInstance()
 {
+    // windows still open when the instance goes away (e.g. quitting for "Back to Lobby")
+    // reopen next time, like when the main window is closed by hand
+    if (!NetSync::Configured() || instanceID == NetSync::LocalSlot())
+        saveEnabledWindows();
+
     deleting = true;
     deleteAllWindows();
 
@@ -225,6 +232,7 @@ void EmuInstance::createWindow(int id)
     doOnAllWindows([=](MainWindow* win)
     {
         win->actNewWindow->setEnabled(enable);
+        win->updateSeparateWindowsCheck();
     });
 }
 
@@ -263,6 +271,7 @@ void EmuInstance::deleteWindow(int id, bool close)
         doOnAllWindows([=](MainWindow* win)
         {
             win->actNewWindow->setEnabled(enable);
+            win->updateSeparateWindowsCheck();
         });
     }
 }

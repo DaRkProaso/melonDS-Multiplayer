@@ -163,6 +163,16 @@ void EmuThread::run()
 
     while (emuStatus != emuStatus_Exit)
     {
+        // NetSync: once this PC is ending the session, the instances get deleted (in any
+        // order) while this thread may still be running: stop touching them and only wait
+        // for the exit message (the master loop below uses every player's NDS).
+        if (NetSync::Configured() && NetSync::AbortRequested())
+        {
+            handleMessages();
+            SDL_Delay(5);
+            continue;
+        }
+
         if (emuInstance->instanceID == 0 && !NetSync::Active())
             MPInterface::Get().Process();
 
@@ -491,7 +501,7 @@ void EmuThread::run()
             winUpdateCount++;
             if (winUpdateCount >= winUpdateFreq && !useOpenGL)
             {
-                emit windowUpdate();
+                requestWindowUpdate();
                 winUpdateCount = 0;
             }
             
@@ -614,7 +624,7 @@ void EmuThread::run()
             }
             else
             {
-                emit windowUpdate();
+                requestWindowUpdate();
 
                 snprintf(melontitle, sizeof(melontitle), "melonDS " MELONDS_VERSION);
                 changeWindowTitle(melontitle);
@@ -632,6 +642,18 @@ void EmuThread::run()
     }
 }
 
+void EmuThread::requestWindowUpdate()
+{
+    // Skip while the previous repaint is still waiting in the GUI queue. Send anyway after
+    // 250 ms, in case that repaint was dropped (e.g. the screen panel was recreated).
+    double now = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
+    if (windowUpdatePending.exchange(true) && (now - windowUpdateSentAt) < 0.25)
+        return;
+
+    windowUpdateSentAt = now;
+    emit windowUpdate();
+}
+
 void EmuThread::sendMessage(Message msg)
 {
     msgMutex.lock();
@@ -642,7 +664,13 @@ void EmuThread::sendMessage(Message msg)
 void EmuThread::waitMessage(int num)
 {
     if (QThread::currentThread() == this) return;
-    msgSemaphore.acquire(num);
+    // a thread that already stopped will never answer: don't block forever on it
+    // (e.g. NetSync stops the emu thread before deleting the instances, and deleting an
+    // OpenGL window then asks that thread to release its context -> the process hung)
+    while (!msgSemaphore.tryAcquire(num, 50))
+    {
+        if (!isRunning()) return;
+    }
 }
 
 void EmuThread::waitAllMessages()
