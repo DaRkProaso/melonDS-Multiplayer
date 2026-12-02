@@ -641,8 +641,6 @@ void EmuThread::run()
 
 void EmuThread::requestWindowUpdate()
 {
-    // Skip while the previous repaint is still waiting in the GUI queue. Send anyway after
-    // 250 ms, in case that repaint was dropped (e.g. the screen panel was recreated).
     double now = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
     if (windowUpdatePending.exchange(true) && (now - windowUpdateSentAt) < 0.25)
         return;
@@ -661,9 +659,6 @@ void EmuThread::sendMessage(Message msg)
 void EmuThread::waitMessage(int num)
 {
     if (QThread::currentThread() == this) return;
-    // a thread that already stopped will never answer: don't block forever on it
-    // (e.g. NetSync stops the emu thread before deleting the instances, and deleting an
-    // OpenGL window then asks that thread to release its context -> the process hung)
     while (!msgSemaphore.tryAcquire(num, 50))
     {
         if (!isRunning()) return;
@@ -701,7 +696,6 @@ void EmuThread::handleMessages()
         case msg_EmuRun:
             if (NetSync::Active() && emuInstance->instanceID != NetSync::LocalSlot())
             {
-                // Hidden NetSync instances are stepped by the master co-scheduler thread
                 emuStatus = emuStatus_Paused;
                 emuPauseStack = emuPauseStackRunning;
                 emuActive = true;
