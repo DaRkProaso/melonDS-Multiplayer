@@ -156,8 +156,6 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
 
 EmuInstance::~EmuInstance()
 {
-    // windows still open when the instance goes away (e.g. quitting for "Back to Lobby")
-    // reopen next time, like when the main window is closed by hand
     if (!NetSync::Configured() || instanceID == NetSync::LocalSlot())
         saveEnabledWindows();
 

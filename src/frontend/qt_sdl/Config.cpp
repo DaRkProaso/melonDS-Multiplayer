@@ -896,9 +896,6 @@ void PreserveGlobalKeys(const std::vector<std::string>& keys)
     }
 }
 
-// A table loaded from "[a.b]" without an "[a]" header is "implicit", and toml11 refuses to
-// write it once a plain value is added to it (e.g. Instance1.JoystickID): give every such
-// table its own [header] so the config can always be saved.
 static void MakeTablesExplicit(toml::value& v)
 {
     if (!v.is_table()) return;
@@ -914,8 +911,6 @@ void Save()
     if (!Platform::CheckFileWritable(cfgpath))
         return;
 
-    // Serialize in memory first: if that fails, the existing file is left untouched
-    // (before, the file was truncated first and an exception here left it empty).
     std::string text;
     try
     {

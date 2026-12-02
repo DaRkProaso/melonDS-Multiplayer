@@ -140,9 +140,6 @@ public:
     int frontBuffer = 0;
     QMutex frontBufferLock;
 
-    // Software renderer: the window repaints on windowUpdate(). Keep at most one repaint
-    // queued, otherwise fast-forward floods the GUI event queue and mouse/touch input and
-    // the FPS title lag far behind (and keep lagging after fast-forward is turned off).
     void windowUpdateHandled() { windowUpdatePending.store(false); }
 
     QWaitCondition glBorrowCond;
