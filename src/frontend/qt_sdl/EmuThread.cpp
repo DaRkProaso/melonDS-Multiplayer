@@ -163,6 +163,9 @@ void EmuThread::run()
 
     while (emuStatus != emuStatus_Exit)
     {
+        // NetSync: once this PC is ending the session, the instances get deleted (in any
+        // order) while this thread may still be running: stop touching them and only wait
+        // for the exit message (the master loop below uses every player's NDS).
         if (NetSync::Configured() && NetSync::AbortRequested())
         {
             handleMessages();
