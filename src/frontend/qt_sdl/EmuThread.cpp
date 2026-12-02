@@ -696,7 +696,6 @@ void EmuThread::handleMessages()
         case msg_EmuRun:
             if (NetSync::Active() && emuInstance->instanceID != NetSync::LocalSlot())
             {
-                // Hidden NetSync instances are stepped by the master co-scheduler thread
                 emuStatus = emuStatus_Paused;
                 emuPauseStack = emuPauseStackRunning;
                 emuActive = true;
