@@ -45,6 +45,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -57,8 +58,11 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStandardPaths>
+#include <QStyleFactory>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
@@ -72,6 +76,46 @@ static const char* kPrivatePrefix = "__priv__:";
 static const char* kAppVersion = "v1.5";
 
 static void startInAppUpdate(QWidget* parent, const QString& tag, const QString& assetUrl, const QString& htmlUrl);
+
+class LobbyRowDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QStyleOptionViewItem opt(option);
+        if (opt.state & QStyle::State_Selected)
+            painter->fillRect(opt.rect, QColor(128, 128, 128, 90));
+        opt.state &= ~(QStyle::State_Selected | QStyle::State_HasFocus);
+        QStyledItemDelegate::paint(painter, opt, index);
+    }
+};
+
+class LobbyEmptyClickFilter : public QObject
+{
+public:
+    explicit LobbyEmptyClickFilter(QTableWidget* table) : QObject(table), table(table) {}
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::MouseButtonPress)
+        {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (!table->indexAt(mouse->position().toPoint()).isValid())
+            {
+                table->clearSelection();
+                table->setCurrentItem(nullptr);
+                table->setProperty("selectedRoomId", QString());
+                return true;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QTableWidget* table;
+};
 
 static QList<int> parseVersionNums(const QString& tag)
 {
@@ -347,6 +391,13 @@ NetplayLobbyDialog::NetplayLobbyDialog(QWidget* parent, int initialTab)
         tblLobbies->setSelectionBehavior(QAbstractItemView::SelectRows);
         tblLobbies->setSelectionMode(QAbstractItemView::SingleSelection);
         tblLobbies->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        if (QStyle* fusion = QStyleFactory::create("Fusion"))
+        {
+            fusion->setParent(tblLobbies);
+            tblLobbies->setStyle(fusion);
+        }
+        tblLobbies->setItemDelegate(new LobbyRowDelegate(tblLobbies));
+        tblLobbies->viewport()->installEventFilter(new LobbyEmptyClickFilter(tblLobbies));
         connect(tblLobbies, &QTableWidget::itemSelectionChanged, this, &NetplayLobbyDialog::onLobbySelectionChanged);
         connect(tblLobbies, &QTableWidget::cellDoubleClicked, this, &NetplayLobbyDialog::onJoinSelectedLobby);
         v->addWidget(tblLobbies, 1);
@@ -1058,6 +1109,10 @@ void NetplayLobbyDialog::onRefreshLobbies()
 void NetplayLobbyDialog::rebuildLobbyTable()
 {
     QString filter = editLobbyFilter->text().trimmed().toLower();
+    const QString selectedRoomId = tblLobbies->property("selectedRoomId").toString();
+    int selectedRow = -1;
+    const QSignalBlocker blockTable(tblLobbies);
+    const QSignalBlocker blockSelection(tblLobbies->selectionModel());
     tblLobbies->setRowCount(0);
     for (const auto& r : rooms)
     {
@@ -1078,14 +1133,20 @@ void NetplayLobbyDialog::rebuildLobbyTable()
         tblLobbies->setItem(row, 2, gameItem);
         tblLobbies->setItem(row, 3, new QTableWidgetItem(QString("%1/%2").arg(r.players).arg(r.maxPlayers)));
         tblLobbies->setItem(row, 4, new QTableWidgetItem(r.hasPassword ? "Password" : "Open"));
+        if (!selectedRoomId.isEmpty() && r.roomId == selectedRoomId)
+            selectedRow = row;
     }
+    if (selectedRow >= 0)
+        tblLobbies->selectRow(selectedRow);
+    tblLobbies->viewport()->update();
 }
 
 void NetplayLobbyDialog::onLobbySelectionChanged()
 {
     int row = tblLobbies->currentRow();
-    if (row < 0) return;
+    if (row < 0 || !tblLobbies->item(row, 0)) return;
     QString roomId = tblLobbies->item(row, 0)->data(Qt::UserRole).toString();
+    tblLobbies->setProperty("selectedRoomId", roomId);
     if (!roomId.isEmpty())
         editJoinTarget->setText(roomId);
 }

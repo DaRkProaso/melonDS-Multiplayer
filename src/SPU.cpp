@@ -215,8 +215,13 @@ SPU::SPU(melonDS::NDS& nds, AudioBitDepth bitdepth, AudioInterpolation interpola
     ApplyBias = true;
     Degrade10Bit = false;
 
+#ifdef __ANDROID__
+    BlipLeft = blip_new(512);
+    BlipRight = blip_new(512);
+#else
     BlipLeft = blip_new(8192);
     BlipRight = blip_new(8192);
+#endif
 
     OutputBufferReadPos = 0;
     OutputBufferWritePos = 0;
@@ -1015,8 +1020,10 @@ void SPU::Mix(u32 spucycles)
         }
 
         BlipTimer += spucycles;
+#ifndef __ANDROID__
         if (BlipTimer >= 8191 * 512)
             BlipTimer = 8191 * 512;
+#endif
 
         if (output[0] != OutputLastSamples[0])
             blip_add_delta(BlipLeft, BlipTimer, (int) output[0] - OutputLastSamples[0]);
@@ -1025,6 +1032,11 @@ void SPU::Mix(u32 spucycles)
 
         OutputLastSamples[0] = output[0];
         OutputLastSamples[1] = output[1];
+
+#ifdef __ANDROID__
+        if (BlipTimer >= 512 * 128)
+            EndFrame();
+#endif
     }
 
     NDS.ScheduleEvent(Event_SPU, true, MixInterval, 0, MixInterval >> 1);

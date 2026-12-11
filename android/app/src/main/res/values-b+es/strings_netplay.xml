@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- melonDS Multiplayer: sala de multijugador y mensajes en partida -->
+<resources>
+    <string name="netplay_multiplayer">Multijugador</string>
+    <string name="netplay_title">Multijugador</string>
+    <string name="netplay_name">Tu nombre (máx. 10)</string>
+    <string name="netplay_host">Crear sala</string>
+    <string name="netplay_join">Unirse</string>
+    <string name="netplay_players">Jugadores</string>
+    <string name="netplay_password">Contraseña</string>
+    <string name="netplay_password_optional">Contraseña (opcional)</string>
+    <string name="netplay_create_room">Crear sala</string>
+    <string name="netplay_address">Código de sala (4 números) o IP del anfitrión</string>
+    <string name="netplay_creating">Creando la sala…</string>
+    <string name="netplay_connecting">Conectando…</string>
+    <string name="netplay_chat">Chat</string>
+    <string name="netplay_chat_hint">Mensaje</string>
+    <string name="netplay_leave">Salir</string>
+    <string name="netplay_start">Empezar partida</string>
+    <string name="netplay_waiting_host">Esperando a que el anfitrión empiece…</string>
+    <string name="netplay_error_name">Escribe tu nombre.</string>
+    <string name="netplay_error_address">Escribe la dirección del anfitrión o el código de sala.</string>
+    <string name="netplay_error_bios">El multijugador necesita tus propios BIOS y firmware de DS (bios7.bin, bios9.bin, firmware.bin): configura la carpeta de BIOS de DS en Ajustes.</string>
+    <string name="netplay_error_firmware">No se pudo leer firmware.bin (debe ser un volcado del firmware de DS).</string>
+    <string name="netplay_error_rom">No se pudo leer la ROM.</string>
+    <string name="netplay_error_unreachable">No se pudo conectar con el anfitrión. Comprueba el código de sala y que el anfitrión tenga la sala abierta. Si usas datos móviles y el anfitrión juega desde casa, su router necesita redirigir el puerto UDP 7090 (o crea tú la sala).</string>
+    <string name="netplay_error_disconnected">Se ha perdido la conexión con el anfitrión.</string>
+    <string name="netplay_error_closed">La sala se ha cerrado.</string>
+    <string name="netplay_waiting_for">Esperando a %1$s…</string>
+    <string name="netplay_desync">Desincronización: las partidas de los jugadores no coinciden</string>
+    <string name="netplay_player_left">Un jugador ha salido de la partida.</string>
+    <string name="netplay_game_over">Fin de la partida multijugador</string>
+    <string name="netplay_public_room">Sala pública</string>
+    <string name="netplay_public_rooms">Salas públicas</string>
+    <string name="netplay_no_rooms">Ahora mismo no hay salas públicas. Puedes unirte a cualquier sala con su código.</string>
+    <string name="netplay_room_lan">misma red</string>
+    <string name="netplay_room_multicard">varios cartuchos</string>
+    <string name="netplay_error_room_not_found">No se encuentra la sala %1$s (ni en esta red ni en el servidor de salas).</string>
+    <string name="netplay_mode">Modo de juego</string>
+    <string name="netplay_mode_single">Descarga DS (1 cartucho)</string>
+    <string name="netplay_mode_multi">Varios cartuchos (todos los jugadores)</string>
+    <string name="netplay_room_name">Nombre de la sala</string>
+    <string name="netplay_room_code_title">Código de sala</string>
+    <string name="netplay_room_name_default">Mi sala</string>
+    <string name="netplay_room_number">Número de sala</string>
+    <string name="netplay_random">Aleatorio</string>
+    <string name="netplay_error_missing_version">Falta la ROM de %1$s (%2$s). Pon esa versión del juego en tu carpeta de ROMs para jugar con versiones distintas.</string>
+    <string name="netplay_status_loading">Cargando el juego y sincronizando jugadores…</string>
+    <string name="netplay_status_waiting">Conectado como jugador %1$d. Esperando a que el anfitrión empiece…</string>
+    <string name="netplay_status_need_players">Hacen falta al menos 2 jugadores para empezar.</string>
+    <string name="netplay_status_verifying">Conectado, comprobando archivos…</string>
+</resources>

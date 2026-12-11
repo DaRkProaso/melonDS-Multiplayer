@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- melonDS Multiplayer: netplay lobby and in-game messages -->
+<resources>
+    <string name="netplay_multiplayer">Multiplayer</string>
+    <string name="netplay_title">Multiplayer</string>
+    <string name="netplay_name">Your name (max. 10)</string>
+    <string name="netplay_host">Create room</string>
+    <string name="netplay_join">Join</string>
+    <string name="netplay_players">Players</string>
+    <string name="netplay_password">Password</string>
+    <string name="netplay_password_optional">Password (optional)</string>
+    <string name="netplay_create_room">Create room</string>
+    <string name="netplay_address">Room code (4 digits) or host IP</string>
+    <string name="netplay_creating">Creating the room…</string>
+    <string name="netplay_connecting">Connecting…</string>
+    <string name="netplay_chat">Chat</string>
+    <string name="netplay_chat_hint">Message</string>
+    <string name="netplay_leave">Leave</string>
+    <string name="netplay_start">Start game</string>
+    <string name="netplay_waiting_host">Waiting for the host to start…</string>
+    <string name="netplay_error_name">Enter your name.</string>
+    <string name="netplay_error_address">Enter the host address or room code.</string>
+    <string name="netplay_error_bios">Multiplayer needs your own DS BIOS and firmware (bios7.bin, bios9.bin, firmware.bin): set the DS BIOS folder in Settings.</string>
+    <string name="netplay_error_firmware">Could not read firmware.bin (it must be a DS firmware dump).</string>
+    <string name="netplay_error_rom">Could not read the ROM.</string>
+    <string name="netplay_error_unreachable">Could not reach the host. Check the room code and that the host opened the room. If you are on mobile data and the host plays from home, the host\'s router needs UDP port 7090 forwarded (or you can host instead).</string>
+    <string name="netplay_error_disconnected">Disconnected from the host.</string>
+    <string name="netplay_error_closed">The room was closed.</string>
+    <string name="netplay_waiting_for">Waiting for %1$s…</string>
+    <string name="netplay_desync">Desync detected: the players\' games differ</string>
+    <string name="netplay_player_left">A player left the game.</string>
+    <string name="netplay_game_over">Multiplayer game over</string>
+    <string name="netplay_public_room">Public room</string>
+    <string name="netplay_public_rooms">Public rooms</string>
+    <string name="netplay_no_rooms">No public rooms right now. You can still join any room with its code.</string>
+    <string name="netplay_room_lan">same network</string>
+    <string name="netplay_room_multicard">several cartridges</string>
+    <string name="netplay_error_room_not_found">Room %1$s not found (not on this network and not on the lobby server).</string>
+    <string name="netplay_mode">Game mode</string>
+    <string name="netplay_mode_single">DS Download Play (1 cartridge)</string>
+    <string name="netplay_mode_multi">Multi-Card Wireless Play (all players)</string>
+    <string name="netplay_room_name">Room name</string>
+    <string name="netplay_room_code_title">Room code</string>
+    <string name="netplay_room_name_default">My Lobby</string>
+    <string name="netplay_room_number">Room number</string>
+    <string name="netplay_random">Random</string>
+    <string name="netplay_error_missing_version">Missing the ROM of %1$s (%2$s). Put that version of the game in your ROM folder to play with different versions.</string>
+    <string name="netplay_status_loading">Loading the game and synchronizing players…</string>
+    <string name="netplay_status_waiting">Connected as player %1$d. Waiting for the host to start…</string>
+    <string name="netplay_status_need_players">At least 2 players are needed to start.</string>
+    <string name="netplay_status_verifying">Connected, checking files…</string>
+</resources>
