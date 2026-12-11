@@ -2172,6 +2172,7 @@ void MainWindow::onInterfaceSettingsFinished(int res)
 void MainWindow::onChangeSavestateSRAMReloc(bool checked)
 {
     globalCfg.SetBool("Savestate.RelocSRAM", checked);
+    Config::Save();
 }
 
 void MainWindow::onChangeScreenSize()
@@ -2185,6 +2186,7 @@ void MainWindow::onChangeScreenRotation(QAction* act)
 {
     int rot = act->data().toInt();
     windowCfg.SetInt("ScreenRotation", rot);
+    Config::Save();
 
     emit screenLayoutChange();
 }
@@ -2193,6 +2195,7 @@ void MainWindow::onChangeScreenGap(QAction* act)
 {
     int gap = act->data().toInt();
     windowCfg.SetInt("ScreenGap", gap);
+    Config::Save();
 
     emit screenLayoutChange();
 }
@@ -2201,6 +2204,7 @@ void MainWindow::onChangeScreenLayout(QAction* act)
 {
     int layout = act->data().toInt();
     windowCfg.SetInt("ScreenLayout", layout);
+    Config::Save();
 
     emit screenLayoutChange();
 }
@@ -2226,6 +2230,7 @@ void MainWindow::onChangeScreenSwap(bool checked)
         actScreenSizing[sizing]->setChecked(true);
     }
     windowCfg.SetInt("ScreenSizing", sizing);
+    Config::Save();
 
     emit screenLayoutChange();
 }
@@ -2294,6 +2299,7 @@ void MainWindow::onChangeSeparateWindows(bool checked)
         if (touchWin)
         {
             touchWin->setScreenSizing(screenSizing_BotOnly);
+            touchWin->getWindowConfig().SetBool("Enabled", true);
             touchWin->show(); // in netplay new windows start hidden
             touchWin->raise();
         }
@@ -2311,12 +2317,14 @@ void MainWindow::onChangeSeparateWindows(bool checked)
     }
 
     emuInstance->doOnAllWindows([](MainWindow* w) { w->updateSeparateWindowsCheck(); });
+    Config::Save();
 }
 
 void MainWindow::onChangeScreenSizing(QAction* act)
 {
     int sizing = act->data().toInt();
     windowCfg.SetInt("ScreenSizing", sizing);
+    Config::Save();
 
     emit screenLayoutChange();
     emuInstance->doOnAllWindows([](MainWindow* w) { w->updateSeparateWindowsCheck(); });
@@ -2335,6 +2343,7 @@ void MainWindow::onChangeScreenAspect(QAction* act)
     {
         windowCfg.SetInt("ScreenAspectBot", aspect);
     }
+    Config::Save();
 
     emit screenLayoutChange();
 }
@@ -2342,6 +2351,7 @@ void MainWindow::onChangeScreenAspect(QAction* act)
 void MainWindow::onChangeIntegerScaling(bool checked)
 {
     windowCfg.SetBool("IntegerScaling", checked);
+    Config::Save();
 
     emit screenLayoutChange();
 }
@@ -2354,6 +2364,7 @@ void MainWindow::onOpenNewWindow()
 void MainWindow::onChangeScreenFiltering(bool checked)
 {
     windowCfg.SetBool("ScreenFilter", checked);
+    Config::Save();
 
     //emit screenLayoutChange();
     panel->setFilter(checked);
@@ -2364,18 +2375,21 @@ void MainWindow::onChangeShowOSD(bool checked)
     showOSD = checked;
     panel->osdSetEnabled(showOSD);
     windowCfg.SetBool("ShowOSD", showOSD);
+    Config::Save();
 }
 
 void MainWindow::onChangeLimitFramerate(bool checked)
 {
     emuInstance->doLimitFPS = checked;
     globalCfg.SetBool("LimitFPS", emuInstance->doLimitFPS);
+    Config::Save();
 }
 
 void MainWindow::onChangeAudioSync(bool checked)
 {
     emuInstance->doAudioSync = checked;
     globalCfg.SetBool("AudioSync", emuInstance->doAudioSync);
+    Config::Save();
 }
 
 
