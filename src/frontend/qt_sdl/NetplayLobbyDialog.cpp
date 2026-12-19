@@ -153,27 +153,6 @@ static QString randomRoomId4()
     return QString::number(QRandomGenerator::global()->bounded(1000, 10000));
 }
 
-static QString computeRomHashHex(const QString& path)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return QString();
-    quint64 h = 1469598103934665603ULL;
-    quint64 total = 0;
-    char buf[65536];
-    while (true)
-    {
-        qint64 n = f.read(buf, sizeof(buf));
-        if (n <= 0) break;
-        total += (quint64)n;
-        for (qint64 i = 0; i < n; ++i)
-        {
-            h ^= (quint8)buf[i];
-            h *= 1099511628211ULL;
-        }
-    }
-    return QString::number((qulonglong)(h ^ total), 16);
-}
-
 static QString netplayBaseDir()
 {
     QString appDir = QCoreApplication::applicationDirPath();
@@ -1241,69 +1220,6 @@ void NetplayLobbyDialog::joinDiscoveredRoom(const DiscoveredRoom& r, const QStri
 {
     QString romPath;
     if (!validateSetup(romPath)) return;
-
-    if (!r.multiCard && !r.romHash.isEmpty())
-    {
-        QString targetHash = r.romHash.trimmed().toLower();
-        QString curHash = computeRomHashHex(romPath).toLower();
-        if (curHash != targetHash)
-        {
-            QString matchedPath;
-            if (comboRom)
-            {
-                for (int i = 0; i < comboRom->count(); ++i)
-                {
-                    QString cand = comboRom->itemData(i).toString();
-                    if (cand.isEmpty() || cand == romPath) continue;
-                    if (computeRomHashHex(cand).toLower() == targetHash)
-                    {
-                        matchedPath = cand;
-                        break;
-                    }
-                }
-            }
-            QString roomGame = r.game.isEmpty() ? "another game" : r.game;
-            QString curGame = QFileInfo(romPath).fileName();
-
-            if (!r.multiCardKnown)
-            {
-                QMessageBox box(QMessageBox::Question, "Different Game",
-                    QString("This room is playing \"%1\".\nYour selected game is \"%2\".\n\n"
-                            "If the host created the room in Multi-Card Wireless Play mode, every player can use "
-                            "their own ROM (different versions, randomizer seeds...). Each player also needs the "
-                            "other players' .nds files in the same folder as their own ROM.")
-                        .arg(roomGame, curGame),
-                    QMessageBox::NoButton, this);
-                QPushButton* btnMine = box.addButton("Join with my game", QMessageBox::AcceptRole);
-                QPushButton* btnHost = matchedPath.isEmpty() ? nullptr
-                    : box.addButton(QString("Use \"%1\"").arg(QFileInfo(matchedPath).fileName()), QMessageBox::ActionRole);
-                box.addButton(QMessageBox::Cancel);
-                box.setDefaultButton(btnMine);
-                box.exec();
-
-                if (btnHost && box.clickedButton() == btnHost)
-                {
-                    selectOrAddRom(matchedPath);
-                    romPath = matchedPath;
-                }
-                else if (box.clickedButton() != btnMine)
-                    return;
-            }
-            else if (!matchedPath.isEmpty())
-            {
-                selectOrAddRom(matchedPath);
-                romPath = matchedPath;
-            }
-            else
-            {
-                QMessageBox::warning(this, "Wrong Game Selected",
-                    QString("This room is playing \"%1\".\nYour selected game is \"%2\".\n\nPlease select the matching .nds ROM in the Game dropdown.\n\n"
-                            "To play with different ROMs (game versions, randomizers, etc), the host must create the room in Multi-Card Wireless Play mode.")
-                        .arg(roomGame, curGame));
-                return;
-            }
-        }
-    }
 
     QString pass = enteredPass;
     if (r.hasPassword && pass.isEmpty())

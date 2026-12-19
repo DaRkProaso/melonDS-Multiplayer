@@ -520,51 +520,7 @@ int main(int argc, char** argv)
         for (int i = 0; i < nplayers; i++)
             createEmuInstance();
 
-        auto findRomByHash = [&](melonDS::u64 targetHash, const QString& expectedName) -> QString
-        {
-            if (targetHash == 0) return rompath;
-            if (NetSync::HashROMFile(rompath.toStdString()) == targetHash) return rompath;
-
-            QStringList dirs;
-            dirs << QFileInfo(rompath).absolutePath();
-            {
-                Config::Table g = Config::GetGlobalTable();
-                Config::Array recent = g.GetArray("RecentROM");
-                for (int r = 0; r < (int)recent.Size(); r++)
-                {
-                    QString rp = QString::fromStdString(recent.GetString(r));
-                    if (!rp.isEmpty()) dirs << QFileInfo(rp).absolutePath();
-                }
-                QString lastFolder = g.GetQString("LastROMFolder");
-                if (!lastFolder.isEmpty()) dirs << lastFolder;
-            }
-            QStringList uniqueDirs;
-            for (const QString& d : dirs)
-            {
-                QString c = QFileInfo(d).canonicalFilePath();
-                if (!c.isEmpty() && !uniqueDirs.contains(c, Qt::CaseInsensitive)) uniqueDirs << c;
-            }
-
-            QSet<QString> hashed;
-            for (int pass = 0; pass < 2; pass++)
-            {
-                for (const QString& d : uniqueDirs)
-                {
-                    QDir dir(d);
-                    const QFileInfoList entries = dir.entryInfoList(QStringList() << "*.nds" << "*.NDS", QDir::Files);
-                    for (const QFileInfo& fi : entries)
-                    {
-                        QString p = fi.canonicalFilePath();
-                        if (pass == 0 && fi.fileName().compare(expectedName, Qt::CaseInsensitive) != 0) continue;
-                        if (hashed.contains(p.toLower())) continue;
-                        hashed.insert(p.toLower());
-                        if (NetSync::HashROMFile(p.toStdString()) == targetHash)
-                            return p;
-                    }
-                }
-            }
-            return {};
-        };
+        rompath = QString::fromStdString(NetSync::LocalRomPath());
 
         for (int i = 0; i < nplayers; i++)
         {
@@ -579,7 +535,7 @@ int main(int argc, char** argv)
                     melonDS::u64 targetHash = NetSync::PlayerRomHash(i);
                     if (targetHash != 0 && targetHash != NetSync::PlayerRomHash(myslot))
                     {
-                        slotRom = findRomByHash(targetHash, QString::fromStdString(NetSync::PlayerRomName(i)));
+                        slotRom = QString::fromStdString(NetSync::FindPlayerRom(i));
                         if (slotRom.isEmpty())
                         {
                             QString expectedName = QString::fromStdString(NetSync::PlayerRomName(i));
