@@ -49,4 +49,27 @@
     <string name="netplay_status_waiting">Conectado como jugador %1$d. Esperando a que el anfitrión empiece…</string>
     <string name="netplay_status_need_players">Hacen falta al menos 2 jugadores para empezar.</string>
     <string name="netplay_status_verifying">Conectado, comprobando archivos…</string>
+    <string name="netplay_change_game">Cambiar juego</string>
+    <string name="netplay_verify_roms">Verificar ROMs</string>
+    <string name="netplay_choose_game">Elige el juego</string>
+    <string name="netplay_loading_game">Cargando el juego…</string>
+    <string name="netplay_unknown_game">juego desconocido</string>
+    <string name="netplay_rom_checking">comprobando…</string>
+    <string name="netplay_rom_ok">ROM correcta</string>
+    <string name="netplay_rom_different">ROM distinta</string>
+    <string name="netplay_rom_missing">le falta una ROM</string>
+    <string name="netplay_rom_no_answer">sin respuesta</string>
+    <string name="netplay_roms_checking">Comprobando las ROMs…</string>
+    <string name="netplay_roms_unverified">ROMs sin verificar.</string>
+    <string name="netplay_roms_ok_single">Todos tienen la misma ROM.</string>
+    <string name="netplay_roms_ok_multi">Todos tienen todas las ROMs necesarias.</string>
+    <string name="netplay_roms_legacy">%1$s usa una versión anterior y no se pueden comprobar sus ROMs.</string>
+    <string name="netplay_problem_different">%1$s tiene otra ROM: %2$s. El anfitrión tiene %3$s.</string>
+    <string name="netplay_problem_missing">A %1$s le falta %2$s.</string>
+    <string name="netplay_problem_no_answer">%1$s no ha respondido a la comprobación.</string>
+    <string name="netplay_problem_unreadable">%1$s: el archivo de la ROM ha cambiado o no se puede leer.</string>
+    <string name="netplay_start_blocked_title">No se puede empezar</string>
+    <string name="netplay_start_blocked_single">Todos los jugadores tienen que usar la misma ROM. Usa «Cambiar juego» para elegir otra.</string>
+    <string name="netplay_start_blocked_multi">Con varios cartuchos, cada jugador necesita en su carpeta de ROMs las ROMs de todos los jugadores.</string>
+    <string name="netplay_error_start_rom">El anfitrión ha empezado la partida con una ROM distinta a la tuya.</string>
 </resources>

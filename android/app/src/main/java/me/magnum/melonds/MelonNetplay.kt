@@ -6,10 +6,14 @@ object MelonNetplay {
     enum class Phase { IDLE, LOBBY, STARTED, ENDED }
 
     data class Event(val type: Type, val value: Int, val sender: String, val text: String) {
-        enum class Type { STATUS, ROSTER, CHAT, CHAT_MEDIA, PUBLIC_ENDPOINT, LOBBY_STARTED, ERROR, PEER_LOST, DESYNC }
+        enum class Type { STATUS, ROSTER, CHAT, CHAT_MEDIA, PUBLIC_ENDPOINT, LOBBY_STARTED, ERROR, PEER_LOST, DESYNC, ROM_STATE, ROM_VERIFY, START_BLOCKED }
     }
 
     data class Player(val slot: Int, val connected: Boolean, val name: String, val pingMs: Int)
+
+    enum class RomStatus { UNKNOWN, CHECKING, OK, BAD, NO_ANSWER, LEGACY }
+
+    data class RoomRom(val hash: String, val size: Long, val status: RomStatus, val have: Int, val name: String)
 
     data class HostInfo(val roomId: String, val publicIp: String, val publicPort: Int?, val roomCode: String)
 
@@ -74,6 +78,19 @@ object MelonNetplay {
         }
     }
 
+    fun roms(): List<RoomRom> {
+        return nativeRoms().map { entry ->
+            val parts = entry.split('\u001F', limit = 5)
+            RoomRom(
+                hash = parts[0],
+                size = parts.getOrNull(1)?.toLongOrNull() ?: 0,
+                status = RomStatus.entries.getOrElse(parts.getOrNull(2)?.toIntOrNull() ?: 0) { RomStatus.UNKNOWN },
+                have = parts.getOrNull(3)?.toIntOrNull() ?: 0,
+                name = parts.getOrElse(4) { "" },
+            )
+        }
+    }
+
     fun hostInfo(): HostInfo {
         val v = nativeHostInfo()
         return HostInfo(v.getOrElse(0) { "" }, v.getOrElse(1) { "" }, v.getOrNull(2)?.toIntOrNull(), v.getOrElse(3) { "" })
@@ -89,6 +106,12 @@ object MelonNetplay {
     fun maxPlayers(): Int = nativeMaxPlayers()
     fun connectedCount(): Int = nativeConnectedCount()
     fun requestStart() = nativeRequestStart()
+    fun romLobby(): Boolean = nativeRomLobby()
+    fun lobbyMultiCard(): Boolean = nativeLobbyMultiCard()
+    fun localSlot(): Int = nativeLocalSlot()
+    fun requestVerify() = nativeRequestVerify()
+    fun reportRoms(id: Int, have: Int) = nativeReportRoms(id, have)
+    fun changeRom(romPath: String, romName: String, savePath: String?): Boolean = nativeChangeRom(romPath, romName, savePath)
     fun sendChat(text: String) = nativeSendChat(text)
     fun stop() = nativeStop()
     fun isGameActive(): Boolean = nativeIsGameActive()
@@ -111,6 +134,13 @@ object MelonNetplay {
     private external fun nativeMaxPlayers(): Int
     private external fun nativeConnectedCount(): Int
     private external fun nativeRequestStart()
+    private external fun nativeRomLobby(): Boolean
+    private external fun nativeLobbyMultiCard(): Boolean
+    private external fun nativeLocalSlot(): Int
+    private external fun nativeRoms(): Array<String>
+    private external fun nativeRequestVerify()
+    private external fun nativeReportRoms(id: Int, have: Int)
+    private external fun nativeChangeRom(romPath: String, romName: String, savePath: String?): Boolean
     private external fun nativeSendChat(text: String)
     private external fun nativeStop()
     private external fun nativeIsGameActive(): Boolean

@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.AlertDialog
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Card
@@ -59,6 +60,7 @@ import androidx.compose.material.RadioButton
 import androidx.compose.material.Scaffold
 import androidx.compose.material.Tab
 import androidx.compose.material.TabRow
+import androidx.compose.material.TextButton
 import androidx.compose.material.Text
 import androidx.compose.material.TopAppBar
 import androidx.compose.material.icons.Icons
@@ -77,10 +79,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -88,11 +92,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import me.magnum.melonds.MelonNetplay
 import me.magnum.melonds.R
+import me.magnum.melonds.domain.model.rom.Rom
 import me.magnum.melonds.ui.netplay.NetplayRoomDirectory
 import me.magnum.melonds.ui.netplay.NetplayViewModel.Screen
 import me.magnum.melonds.ui.netplay.NetplayViewModel.UiState
 import kotlin.math.roundToInt
+
+class RomActions(
+    val onChange: () -> Unit,
+    val onVerify: () -> Unit,
+    val onPick: (Rom) -> Unit,
+    val onClosePicker: () -> Unit,
+    val onDismissNotice: () -> Unit,
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -106,6 +120,7 @@ fun NetplayScreen(
     onRandomRoomCode: () -> Unit,
     onSendChat: (String) -> Unit,
     onStartGame: () -> Unit,
+    romActions: RomActions,
     onLeave: () -> Unit,
     onNavigateBack: () -> Unit,
 ) {
@@ -129,6 +144,11 @@ fun NetplayScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
                     }
                 },
+                actions = {
+                    if (landscape && state.screen == Screen.LOBBY && state.romLobby) {
+                        Row(Modifier.padding(end = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { RomButtons(state, romActions) }
+                    }
+                },
             )
         },
         backgroundColor = MaterialTheme.colors.surface,
@@ -137,7 +157,10 @@ fun NetplayScreen(
         when (state.screen) {
             Screen.SETUP -> SetupContent(padding, landscape, state, onUpdate, onHost, onJoin, onJoinRoom, onRandomRoomCode)
             Screen.CONNECTING -> ConnectingContent(padding, state)
-            Screen.LOBBY -> LobbyContent(padding, landscape, typingInLandscape, state, onSendChat, onStartGame, onLeave)
+            Screen.LOBBY -> {
+                LobbyContent(padding, landscape, typingInLandscape, state, onSendChat, onStartGame, romActions, onLeave)
+                RomDialogs(state, romActions)
+            }
         }
     }
 }
@@ -377,6 +400,7 @@ private fun ConnectingContent(padding: PaddingValues, state: UiState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LobbyContent(
     padding: PaddingValues,
@@ -385,6 +409,7 @@ private fun LobbyContent(
     state: UiState,
     onSendChat: (String) -> Unit,
     onStartGame: () -> Unit,
+    romActions: RomActions,
     onLeave: () -> Unit,
 ) {
     var message by rememberSaveable { mutableStateOf("") }
@@ -411,6 +436,7 @@ private fun LobbyContent(
                 ) {
                     RoomInfo(state, compact = true)
                     PlayerList(state)
+                    if (state.romLobby) RomSummary(state)
                 }
                 LobbyButtons(state, onStartGame, onLeave)
             }
@@ -429,6 +455,12 @@ private fun LobbyContent(
         ) {
             RoomInfo(state, compact = false)
             PlayerList(state)
+            if (state.romLobby && !WindowInsets.isImeVisible) {
+                RomSummary(state)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RomButtons(state, romActions, Modifier.weight(1f))
+                }
+            }
             Text(stringResource(R.string.netplay_chat), fontWeight = FontWeight.Bold)
             ChatBox(Modifier.weight(1f).fillMaxWidth(), state, chatState)
             ChatInput(message, onMessageChange = { message = it }, onSend = sendMessage)
@@ -441,16 +473,16 @@ private fun LobbyContent(
 private fun RoomInfo(state: UiState, compact: Boolean) {
     if (state.isHost) {
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val roomName = state.roomName.trim().ifEmpty { stringResource(R.string.netplay_room_name_default) }
-                Text(roomName, style = MaterialTheme.typography.h6, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(stringResource(R.string.netplay_room_code_title), style = MaterialTheme.typography.caption, fontWeight = FontWeight.Bold)
-                val codeStyle = if (compact) MaterialTheme.typography.h4 else MaterialTheme.typography.h3
-                Text(
-                    state.hostInfo?.roomId.orEmpty(),
-                    style = codeStyle.copy(fontSize = codeStyle.fontSize * 0.75f),
-                    fontWeight = FontWeight.Bold,
-                )
+            if (compact) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { RoomLabels(state) }
+                    RoomCode(state, MaterialTheme.typography.h4)
+                }
+            } else {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    RoomLabels(state)
+                    RoomCode(state, MaterialTheme.typography.h3)
+                }
             }
         }
     }
@@ -461,11 +493,146 @@ private fun RoomInfo(state: UiState, compact: Boolean) {
 }
 
 @Composable
+private fun RoomLabels(state: UiState) {
+    val roomName = state.roomName.trim().ifEmpty { stringResource(R.string.netplay_room_name_default) }
+    Text(roomName, style = MaterialTheme.typography.h6, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(stringResource(R.string.netplay_room_code_title), style = MaterialTheme.typography.caption, fontWeight = FontWeight.Bold)
+}
+
+@Composable
+private fun RoomCode(state: UiState, style: TextStyle) {
+    Text(state.hostInfo?.roomId.orEmpty(), style = style.copy(fontSize = style.fontSize * 0.75f), fontWeight = FontWeight.Bold)
+}
+
+@Composable
 private fun PlayerList(state: UiState) {
     Text(stringResource(R.string.netplay_players), fontWeight = FontWeight.Bold)
     for (player in state.players) {
         val ping = if (player.pingMs >= 0) " · ${player.pingMs} ms" else ""
-        Text("${player.slot + 1}. ${player.name}$ping")
+        Column {
+            Text("${player.slot + 1}. ${player.name}$ping")
+            val rom = state.roms.getOrNull(player.slot)
+            if (state.romLobby && rom != null && rom.name.isNotEmpty()) {
+                val (status, color) = romStatus(rom.status, state.lobbyMultiCard)
+                Row {
+                    Text(
+                        rom.name.substringBeforeLast('.'),
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (status != null) {
+                        Text(" · " + stringResource(status), style = MaterialTheme.typography.caption, color = color, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun romStatus(status: MelonNetplay.RomStatus, multiCard: Boolean): Pair<Int?, Color> {
+    return when (status) {
+        MelonNetplay.RomStatus.CHECKING -> R.string.netplay_rom_checking to MaterialTheme.colors.onSurface
+        MelonNetplay.RomStatus.OK -> R.string.netplay_rom_ok to Color(0xFF66BB6A)
+        MelonNetplay.RomStatus.BAD -> (if (multiCard) R.string.netplay_rom_missing else R.string.netplay_rom_different) to MaterialTheme.colors.error
+        MelonNetplay.RomStatus.NO_ANSWER -> R.string.netplay_rom_no_answer to MaterialTheme.colors.error
+        else -> null to MaterialTheme.colors.onSurface
+    }
+}
+
+@Composable
+private fun romLabel(rom: MelonNetplay.RoomRom): String {
+    val name = rom.name.ifEmpty { stringResource(R.string.netplay_unknown_game) }
+    return "$name [${rom.hash.padStart(16, '0').take(8).uppercase()}]"
+}
+
+@Composable
+private fun romProblems(state: UiState): List<String> {
+    val problems = mutableListOf<String>()
+    for (player in state.players) {
+        val rom = state.roms.getOrNull(player.slot) ?: continue
+        if (rom.status == MelonNetplay.RomStatus.NO_ANSWER) {
+            problems += stringResource(R.string.netplay_problem_no_answer, player.name)
+        } else if (rom.status == MelonNetplay.RomStatus.BAD) {
+            if (rom.have and (1 shl player.slot) == 0) {
+                problems += stringResource(R.string.netplay_problem_unreadable, player.name)
+            } else if (!state.lobbyMultiCard) {
+                problems += stringResource(R.string.netplay_problem_different, player.name, romLabel(rom), romLabel(state.roms[0]))
+            } else {
+                val missing = mutableListOf<String>()
+                for (other in state.players) {
+                    val needed = state.roms.getOrNull(other.slot) ?: continue
+                    if (rom.have and (1 shl other.slot) == 0) missing += romLabel(needed)
+                }
+                problems += stringResource(R.string.netplay_problem_missing, player.name, missing.distinct().joinToString(", "))
+            }
+        }
+    }
+    return problems
+}
+
+@Composable
+private fun RomSummary(state: UiState) {
+    val problems = romProblems(state)
+    val legacy = state.players.filter { state.roms.getOrNull(it.slot)?.status == MelonNetplay.RomStatus.LEGACY }
+    val allOk = state.players.size >= 2 && state.players.all { state.roms.getOrNull(it.slot)?.status == MelonNetplay.RomStatus.OK }
+    val summary = when {
+        state.changingRom -> stringResource(R.string.netplay_loading_game)
+        state.checkingRoms -> stringResource(R.string.netplay_roms_checking)
+        problems.isNotEmpty() -> problems.joinToString("\n")
+        legacy.isNotEmpty() -> stringResource(R.string.netplay_roms_legacy, legacy.joinToString(", ") { it.name })
+        allOk -> stringResource(if (state.lobbyMultiCard) R.string.netplay_roms_ok_multi else R.string.netplay_roms_ok_single)
+        else -> stringResource(R.string.netplay_roms_unverified)
+    }
+    Text(summary, style = MaterialTheme.typography.caption)
+}
+
+@Composable
+private fun RomButtons(state: UiState, actions: RomActions, modifier: Modifier = Modifier) {
+    val colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colors.onSurface)
+    val idle = !state.checkingRoms && !state.changingRom
+    OutlinedButton(modifier = modifier, enabled = idle, onClick = actions.onChange, colors = colors) {
+        Text(stringResource(R.string.netplay_change_game).uppercase(), maxLines = 1, style = MaterialTheme.typography.caption)
+    }
+    OutlinedButton(modifier = modifier, enabled = idle && state.players.size >= 2, onClick = actions.onVerify, colors = colors) {
+        Text(stringResource(R.string.netplay_verify_roms).uppercase(), maxLines = 1, style = MaterialTheme.typography.caption)
+    }
+}
+
+@Composable
+private fun RomDialogs(state: UiState, actions: RomActions) {
+    state.romPicker?.let { library ->
+        AlertDialog(
+            onDismissRequest = actions.onClosePicker,
+            title = { Text(stringResource(R.string.netplay_choose_game)) },
+            text = {
+                LazyColumn {
+                    items(library) { rom ->
+                        Column(Modifier.fillMaxWidth().clickable { actions.onPick(rom) }.padding(vertical = 8.dp)) {
+                            Text(rom.config.customName ?: rom.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(rom.fileName, style = MaterialTheme.typography.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = actions.onClosePicker) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
+    if (state.startBlocked || state.notice != null) {
+        val hint = stringResource(if (state.lobbyMultiCard) R.string.netplay_start_blocked_multi else R.string.netplay_start_blocked_single)
+        val message = state.notice ?: (romProblems(state) + hint).joinToString("\n\n")
+        AlertDialog(
+            onDismissRequest = actions.onDismissNotice,
+            title = { Text(stringResource(if (state.notice != null) R.string.netplay_title else R.string.netplay_start_blocked_title)) },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = actions.onDismissNotice) { Text(stringResource(android.R.string.ok)) }
+            },
+        )
     }
 }
 
@@ -588,7 +755,7 @@ private fun LobbyButtons(state: UiState, onStartGame: () -> Unit, onLeave: () ->
         if (state.isHost) {
             Button(
                 modifier = Modifier.weight(1f),
-                enabled = state.players.size >= 2,
+                enabled = state.players.size >= 2 && !state.checkingRoms && !state.changingRom,
                 onClick = onStartGame,
                 colors = ButtonDefaults.buttonColors(backgroundColor = MaterialTheme.colors.secondary),
             ) {

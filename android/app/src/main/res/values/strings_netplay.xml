@@ -49,4 +49,27 @@
     <string name="netplay_status_waiting">Connected as player %1$d. Waiting for the host to start…</string>
     <string name="netplay_status_need_players">At least 2 players are needed to start.</string>
     <string name="netplay_status_verifying">Connected, checking files…</string>
+    <string name="netplay_change_game">Change game</string>
+    <string name="netplay_verify_roms">Verify ROMs</string>
+    <string name="netplay_choose_game">Choose the game</string>
+    <string name="netplay_loading_game">Loading game…</string>
+    <string name="netplay_unknown_game">unknown game</string>
+    <string name="netplay_rom_checking">checking…</string>
+    <string name="netplay_rom_ok">ROM OK</string>
+    <string name="netplay_rom_different">different ROM</string>
+    <string name="netplay_rom_missing">missing ROM</string>
+    <string name="netplay_rom_no_answer">no answer</string>
+    <string name="netplay_roms_checking">Checking ROMs…</string>
+    <string name="netplay_roms_unverified">ROMs not verified yet.</string>
+    <string name="netplay_roms_ok_single">All players have the same ROM.</string>
+    <string name="netplay_roms_ok_multi">Every player has all the ROMs needed.</string>
+    <string name="netplay_roms_legacy">%1$s uses an older version, so their ROMs cannot be checked.</string>
+    <string name="netplay_problem_different">%1$s has a different ROM: %2$s. The host has %3$s.</string>
+    <string name="netplay_problem_missing">%1$s is missing %2$s.</string>
+    <string name="netplay_problem_no_answer">%1$s did not answer the ROM check.</string>
+    <string name="netplay_problem_unreadable">%1$s: the ROM file changed or could not be read.</string>
+    <string name="netplay_start_blocked_title">Cannot start</string>
+    <string name="netplay_start_blocked_single">Every player must use the same ROM file. Use \"Change game\" to pick another one.</string>
+    <string name="netplay_start_blocked_multi">With several cartridges every player needs the ROMs of all the players in their ROM folder.</string>
+    <string name="netplay_error_start_rom">The host started the game with a different ROM than yours.</string>
 </resources>

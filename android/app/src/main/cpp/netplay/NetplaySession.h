@@ -15,6 +15,7 @@ struct LocalInfo
     std::string name;
     std::vector<u8> avatar;
     u64 romHash = 0;
+    u32 romSize = 0;
     std::string romName;
     u64 bios7Hash = 0, bios9Hash = 0, fwHash = 0;
     std::vector<u8> save;
@@ -49,6 +50,16 @@ struct PlayerInfo
     std::vector<u8> avatar;
 };
 
+struct RomInfo
+{
+    u64 hash = 0;
+    u32 size = 0;
+    std::string name;
+    u8 status = Rom_Unknown;
+    u8 have = 0;
+    bool aware = false;
+};
+
 struct Event
 {
     enum Type
@@ -62,6 +73,9 @@ struct Event
         Error,
         PeerLost,
         Desync,
+        RomState,
+        RomVerify,
+        StartBlocked,
     };
     Type type;
     std::string text;
@@ -105,6 +119,13 @@ bool GetPublicEndpoint(std::string& ip, u16& port);
 void AddPunchTarget(const std::string& ip, int port);
 void RetargetClient(const std::string& ip, int port);
 void RequestStart();
+bool RomLobby();
+bool LobbyMultiCard();
+int LocalSlot();
+std::array<RomInfo, kMaxPlayers> Roms();
+void RequestVerify();
+void ReportRoms(u32 id, u8 have);
+bool ChangeRom(u64 hash, u32 size, const std::string& name, const std::vector<u8>& save);
 void SendChat(const std::string& text);
 void SendChatMedia(const std::string& format, const std::vector<u8>& data);
 

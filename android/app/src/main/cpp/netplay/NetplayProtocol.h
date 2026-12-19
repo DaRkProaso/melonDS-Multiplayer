@@ -47,6 +47,20 @@ enum MsgType : u8
     Msg_LobbyState,
     Msg_Chat,
     Msg_ChatMedia,
+    Msg_RomChange,
+    Msg_RomState,
+    Msg_RomVerify,
+    Msg_RomResult,
+};
+
+enum RomStatus : u8
+{
+    Rom_Unknown = 0,
+    Rom_Checking,
+    Rom_OK,
+    Rom_Bad,
+    Rom_NoAnswer,
+    Rom_Legacy,
 };
 
 inline u8 LocalArch()

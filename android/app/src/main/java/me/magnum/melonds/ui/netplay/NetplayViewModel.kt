@@ -34,6 +34,7 @@ import me.magnum.melonds.impl.emulator.SramProvider
 import me.magnum.melonds.parcelables.RomParcelable
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 private fun randomRoomCode(): String = (1000..9999).random().toString()
@@ -48,7 +49,9 @@ class NetplayViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
-    val rom: Rom = savedStateHandle.get<RomParcelable>(NetplayActivity.KEY_ROM)!!.rom
+    private var rom: Rom = savedStateHandle.get<RomParcelable>(NetplayActivity.KEY_ROM)!!.rom
+    private var romPath = ""
+    private val romHashes = ConcurrentHashMap<String, String>()
 
     enum class Screen { SETUP, CONNECTING, LOBBY }
 
@@ -56,6 +59,7 @@ class NetplayViewModel @Inject constructor(
 
     data class UiState(
         val screen: Screen = Screen.SETUP,
+        val game: String = "",
         val name: String = "",
         val roomName: String = "",
         val maxPlayers: Int = 2,
@@ -72,11 +76,22 @@ class NetplayViewModel @Inject constructor(
         val chat: List<ChatLine> = emptyList(),
         val publicRoom: Boolean = false,
         val rooms: List<NetplayRoomDirectory.Room> = emptyList(),
-    )
+        val romLobby: Boolean = false,
+        val lobbyMultiCard: Boolean = false,
+        val roms: List<MelonNetplay.RoomRom> = emptyList(),
+        val changingRom: Boolean = false,
+        val romPicker: List<Rom>? = null,
+        val startBlocked: Boolean = false,
+        val notice: String? = null,
+    ) {
+        val checkingRoms: Boolean
+            get() = players.any { roms.getOrNull(it.slot)?.status == MelonNetplay.RomStatus.CHECKING }
+    }
 
     private val prefs = context.getSharedPreferences("netplay", Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(
         UiState(
+            game = rom.config.customName ?: rom.name,
             name = prefs.getString("name", "") ?: "",
             roomName = prefs.getString("roomName", null) ?: context.getString(R.string.netplay_room_name_default),
             maxPlayers = prefs.getInt("maxPlayers", 2),
@@ -141,7 +156,7 @@ class NetplayViewModel @Inject constructor(
             putString("address", s.address.trim())
             putBoolean("publicRoom", s.publicRoom)
         }
-        _state.update { it.copy(screen = Screen.CONNECTING, isHost = host, error = null, chat = emptyList(), status = "") }
+        _state.update { it.copy(screen = Screen.CONNECTING, isHost = host, error = null, chat = emptyList(), status = "", roms = emptyList(), romLobby = false) }
 
         viewModelScope.launch {
             val error = withContext(Dispatchers.IO) {
@@ -189,10 +204,75 @@ class NetplayViewModel @Inject constructor(
         val bios9 = configuration.dsBios9Uri ?: return null
         val firmware = configuration.dsFirmwareUri ?: return null
 
-        val romDocument = DocumentFile.fromSingleUri(context, rom.uri) ?: return null
-        val romUri = romFileProcessorFactory.getFileRomProcessorForDocument(romDocument)?.getRealRomUri(rom) ?: return null
-        val sramUri = runCatching { sramProvider.getSramForRom(rom) }.getOrNull()
-        return MelonNetplay.Files(romUri.toString(), rom.fileName, sramUri?.toString(), bios7.toString(), bios9.toString(), firmware.toString())
+        romPath = realRomPath(rom) ?: return null
+        return MelonNetplay.Files(romPath, rom.fileName, savePath(rom), bios7.toString(), bios9.toString(), firmware.toString())
+    }
+
+    private suspend fun realRomPath(rom: Rom): String? {
+        val document = DocumentFile.fromSingleUri(context, rom.uri) ?: return null
+        return romFileProcessorFactory.getFileRomProcessorForDocument(document)?.getRealRomUri(rom)?.toString()
+    }
+
+    private fun savePath(rom: Rom): String? = runCatching { sramProvider.getSramForRom(rom) }.getOrNull()?.toString()
+
+    fun openRomPicker() {
+        viewModelScope.launch {
+            val library = romsRepository.getRoms().first().filter { !it.isDsiWareTitle }
+                .sortedBy { (it.config.customName ?: it.name).lowercase() }
+            _state.update { it.copy(romPicker = library) }
+        }
+    }
+
+    fun closeRomPicker() = _state.update { it.copy(romPicker = null) }
+
+    fun dismissNotice() = _state.update { it.copy(startBlocked = false, notice = null) }
+
+    fun verifyRoms() = MelonNetplay.requestVerify()
+
+    fun changeRom(newRom: Rom) {
+        if (_state.value.changingRom) return
+        _state.update { it.copy(romPicker = null, changingRom = true) }
+        viewModelScope.launch {
+            val newPath = withContext(Dispatchers.IO) {
+                realRomPath(newRom)?.takeIf { MelonNetplay.changeRom(it, newRom.fileName, savePath(newRom)) }
+            }
+            if (newPath != null) {
+                rom = newRom
+                romPath = newPath
+                _state.update { it.copy(game = newRom.config.customName ?: newRom.name, changingRom = false) }
+            } else {
+                _state.update { it.copy(changingRom = false, notice = context.getString(R.string.netplay_error_rom)) }
+            }
+        }
+    }
+
+    private fun verifyLocalRoms(id: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val slot = MelonNetplay.localSlot()
+            val multiCard = MelonNetplay.lobbyMultiCard()
+            val own = MelonNetplay.hashFile(romPath)
+            var have = 0
+            MelonNetplay.roms().forEachIndexed { i, room ->
+                if (room.hash.isEmpty() || (!multiCard && i != 0 && i != slot)) return@forEachIndexed
+                val found = own == room.hash || (multiCard && i != slot && findRom(room.hash, room.name, room.size) != null)
+                if (found) have = have or (1 shl i)
+            }
+            MelonNetplay.reportRoms(id, have)
+        }
+    }
+
+    private suspend fun findRom(hash: String, name: String, size: Long): String? {
+        val candidates = romsRepository.getRoms().first().filter { !it.isDsiWareTitle }
+            .sortedBy { if (it.fileName.equals(name, ignoreCase = true)) 0 else 1 }
+        for (candidate in candidates) {
+            val path = realRomPath(candidate) ?: continue
+            if (size > 0 && path == candidate.uri.toString()) {
+                val length = DocumentFile.fromSingleUri(context, candidate.uri)?.length() ?: 0
+                if (length > 0 && length != size) continue
+            }
+            if (romHashes.getOrPut(path) { MelonNetplay.hashFile(path) } == hash) return path
+        }
+        return null
     }
 
     private fun describeStartError(error: String): String {
@@ -217,6 +297,8 @@ class NetplayViewModel @Inject constructor(
                         MelonNetplay.Event.Type.STATUS -> status = translateStatus(event.text)
                         MelonNetplay.Event.Type.CHAT -> newChat += ChatLine(event.sender, event.text)
                         MelonNetplay.Event.Type.ERROR -> error = translateError(event.text)
+                        MelonNetplay.Event.Type.ROM_VERIFY -> verifyLocalRoms(event.value)
+                        MelonNetplay.Event.Type.START_BLOCKED -> _state.update { it.copy(startBlocked = true) }
                         else -> Unit
                     }
                 }
@@ -224,7 +306,7 @@ class NetplayViewModel @Inject constructor(
                 val phase = MelonNetplay.phase()
                 if (phase == MelonNetplay.Phase.STARTED && !gameLaunched) {
                     stopAnnouncing()
-                    _state.update { it.copy(status = context.getString(R.string.netplay_status_loading)) }
+                    _state.update { it.copy(status = context.getString(R.string.netplay_status_loading), romPicker = null, romLobby = false) }
                     val missing = withContext(Dispatchers.IO) { findOtherVersionRoms() }
                     if (missing != null) {
                         MelonNetplay.stop()
@@ -239,7 +321,10 @@ class NetplayViewModel @Inject constructor(
                     stopAnnouncing()
                     MelonNetplay.stop()
                     _state.update {
-                        it.copy(screen = Screen.SETUP, error = error ?: context.getString(R.string.netplay_error_closed), players = emptyList())
+                        it.copy(
+                            screen = Screen.SETUP, error = error ?: context.getString(R.string.netplay_error_closed), players = emptyList(),
+                            romPicker = null, startBlocked = false, notice = null,
+                        )
                     }
                     return@launch
                 }
@@ -247,6 +332,9 @@ class NetplayViewModel @Inject constructor(
                 _state.update {
                     it.copy(
                         players = MelonNetplay.roster().filter { p -> p.connected },
+                        romLobby = MelonNetplay.romLobby(),
+                        lobbyMultiCard = MelonNetplay.lobbyMultiCard(),
+                        roms = MelonNetplay.roms(),
                         hostInfo = if (it.isHost) MelonNetplay.hostInfo() else null,
                         status = status ?: it.status,
                         chat = (it.chat + newChat).takeLast(100),
@@ -265,24 +353,11 @@ class NetplayViewModel @Inject constructor(
         val needed = slots.withIndex().filter { (slot, rom) -> slot != info.localSlot && rom.first.isNotEmpty() && rom.first != ownHash }
         if (needed.isEmpty()) return null
 
-        val candidates = romsRepository.getRoms().first().filter { !it.isDsiWareTitle }
-        val hashes = mutableMapOf<String, String>()
+        val sizes = MelonNetplay.roms()
         for ((slot, wanted) in needed) {
             val (wantedHash, wantedName) = wanted
-            val ordered = candidates.sortedBy { if (it.fileName.equals(wantedName, ignoreCase = true)) 0 else 1 }
-            var found: String? = null
-            for (candidate in ordered) {
-                val document = DocumentFile.fromSingleUri(context, candidate.uri) ?: continue
-                val path = romFileProcessorFactory.getFileRomProcessorForDocument(document)?.getRealRomUri(candidate)?.toString() ?: continue
-                val hash = hashes.getOrPut(path) { MelonNetplay.hashFile(path) }
-                if (hash == wantedHash) {
-                    found = path
-                    break
-                }
-            }
-            if (found == null) {
-                return context.getString(R.string.netplay_error_missing_version, MelonNetplay.playerName(slot), wantedName)
-            }
+            val found = findRom(wantedHash, wantedName, sizes.getOrNull(slot)?.size ?: 0)
+                ?: return context.getString(R.string.netplay_error_missing_version, MelonNetplay.playerName(slot), wantedName)
             MelonNetplay.setSlotRom(slot, found)
         }
         return null
@@ -303,6 +378,7 @@ class NetplayViewModel @Inject constructor(
     private fun translateError(text: String): String {
         return when {
             text.startsWith("Could not reach host") -> context.getString(R.string.netplay_error_unreachable)
+            text.startsWith("The host started the game with a different ROM") -> context.getString(R.string.netplay_error_start_rom)
             text.startsWith("Disconnected from host") -> context.getString(R.string.netplay_error_disconnected)
             else -> text
         }
@@ -322,7 +398,7 @@ class NetplayViewModel @Inject constructor(
         pollJob?.cancel()
         stopAnnouncing()
         if (!gameLaunched) MelonNetplay.stop()
-        _state.update { it.copy(screen = Screen.SETUP, players = emptyList(), chat = emptyList(), status = "") }
+        _state.update { it.copy(screen = Screen.SETUP, players = emptyList(), chat = emptyList(), status = "", romPicker = null, startBlocked = false, notice = null) }
     }
 
     override fun onCleared() {
@@ -336,23 +412,26 @@ class NetplayViewModel @Inject constructor(
         announceJob = viewModelScope.launch {
             var tick = 0
             var lastEndpoint = ""
-            val game = rom.fileName.substringBeforeLast('.')
+            var lastHash = ""
             while (isActive) {
+                val game = rom.fileName.substringBeforeLast('.')
+                val hash = MelonNetplay.romHash()
                 val s = _state.value
                 val info = MelonNetplay.hostInfo()
                 val connected = MelonNetplay.connectedCount()
                 val maxPlayers = MelonNetplay.maxPlayers()
                 val announcement = directory.buildAnnouncement(
                     roomId = info.roomId, roomName = s.roomName.trim().ifEmpty { context.getString(R.string.netplay_room_name_default) }, isPublic = s.publicRoom, hostName = s.name.trim(), game = game,
-                    romHash = MelonNetplay.romHash(), multiCard = s.multiCard, publicIp = info.publicIp, publicPort = info.publicPort ?: 0,
+                    romHash = hash, multiCard = s.multiCard, publicIp = info.publicIp, publicPort = info.publicPort ?: 0,
                     localPort = MelonNetplay.DEFAULT_PORT, players = connected, maxPlayers = maxPlayers,
                     hasPassword = s.hostPassword.isNotEmpty(),
                 )
                 lastAnnouncement = announcement
                 directory.sendBeacon(announcement)
                 val endpoint = "${info.publicIp}:${info.publicPort}"
-                if (tick % 50 == 0 || endpoint != lastEndpoint) {
+                if (tick % 50 == 0 || endpoint != lastEndpoint || hash != lastHash) {
                     directory.announce(announcement, closing = false)
+                    lastHash = hash
                     lastEndpoint = endpoint
                 }
                 if (connected < maxPlayers) {

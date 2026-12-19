@@ -20,6 +20,7 @@ import me.magnum.melonds.domain.model.rom.Rom
 import me.magnum.melonds.parcelables.RomParcelable
 import me.magnum.melonds.ui.emulator.EmulatorActivity
 import me.magnum.melonds.ui.netplay.ui.NetplayScreen
+import me.magnum.melonds.ui.netplay.ui.RomActions
 import me.magnum.melonds.ui.theme.MelonTheme
 
 @AndroidEntryPoint
@@ -56,7 +57,7 @@ class NetplayActivity : AppCompatActivity() {
 
             MelonTheme {
                 NetplayScreen(
-                    romName = viewModel.rom.config.customName ?: viewModel.rom.name,
+                    romName = state.game,
                     state = state,
                     onUpdate = viewModel::update,
                     onHost = viewModel::host,
@@ -65,6 +66,13 @@ class NetplayActivity : AppCompatActivity() {
                     onRandomRoomCode = viewModel::randomizeRoomCode,
                     onSendChat = viewModel::sendChat,
                     onStartGame = viewModel::startGame,
+                    romActions = RomActions(
+                        onChange = viewModel::openRomPicker,
+                        onVerify = viewModel::verifyRoms,
+                        onPick = viewModel::changeRom,
+                        onClosePicker = viewModel::closeRomPicker,
+                        onDismissNotice = viewModel::dismissNotice,
+                    ),
                     onLeave = viewModel::leave,
                     onNavigateBack = {
                         viewModel.leave()

@@ -71,6 +71,13 @@ u8 gPlayerArch[kMaxPlayers] = {};
 std::vector<u8> gPlayerSaves[kMaxPlayers];
 u64 gPlayerRomHashes[kMaxPlayers] = {};
 std::string gPlayerRomNames[kMaxPlayers];
+RomInfo gRoms[kMaxPlayers];
+u32 gVerifyId = 0;
+bool gStartAfterVerify = false;
+Clock::time_point gVerifyDeadline;
+bool gRomPending = false;
+LocalInfo gPendingRom;
+std::vector<std::pair<u32, u8>> gLocalRomResults;
 int gConnected = 0;
 std::string gPubIp;
 u16 gPubPort = 0;
@@ -111,6 +118,8 @@ u16 gStunPort = 0;
 std::atomic<bool> gStunDone{false};
 
 std::atomic<bool> gStartRequested{false};
+std::atomic<bool> gVerifyRequested{false};
+std::atomic<bool> gRomLobby{false};
 Clock::time_point gLastChatSent = Clock::now() - 5s;
 Clock::time_point gNextTick;
 int gTick = 0;
@@ -609,6 +618,225 @@ void SendPunchBurstsLocked()
         SendPunch(pt.dst, 2);
 }
 
+void SetSlotRomLocked(int slot, u64 hash, u32 size, const std::string& name)
+{
+    gPlayerRomHashes[slot] = hash;
+    gPlayerRomNames[slot] = name;
+    gRoms[slot].hash = hash;
+    gRoms[slot].size = size;
+    gRoms[slot].name = name;
+}
+
+void ResetRomCheckLocked()
+{
+    gVerifyId++;
+    gStartAfterVerify = false;
+    gLocalRomResults.clear();
+    for (auto& rom : gRoms)
+    {
+        rom.status = Rom_Unknown;
+        rom.have = 0;
+    }
+}
+
+bool RomsCheckingLocked()
+{
+    for (int i = 0; i < kMaxPlayers; i++)
+        if (gPlayers[i].connected && gRoms[i].status == Rom_Checking) return true;
+    return false;
+}
+
+void SetRomResultLocked(int slot, u8 have)
+{
+    u8 need = (u8)(1 | (1 << slot));
+    if (gMultiCard)
+        for (int i = 0; i < kMaxPlayers; i++)
+            if (gPlayers[i].connected) need |= (1 << i);
+    gRoms[slot].have = have;
+    gRoms[slot].status = ((have & need) == need) ? Rom_OK : Rom_Bad;
+}
+
+void BroadcastRomStateLocked()
+{
+    PushSimple(Event::RomState);
+    if (!gHost) return;
+    Writer w;
+    bool aware[kMaxPlayers] = {};
+    {
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        u8 mask = 0;
+        for (int i = 0; i < kMaxPlayers; i++)
+            if (gPlayers[i].connected) mask |= (1 << i);
+        w.u8_(Msg_RomState);
+        w.u8_(mask);
+        for (int i = 0; i < kMaxPlayers; i++)
+        {
+            aware[i] = gRoms[i].aware;
+            if (!(mask & (1 << i))) continue;
+            w.u64_(gRoms[i].hash);
+            w.u32_(gRoms[i].size);
+            w.str(gRoms[i].name);
+            w.u8_(gRoms[i].status);
+            w.u8_(gRoms[i].have);
+        }
+    }
+    for (int i = 1; i < kMaxPlayers; i++)
+        if (gClientPeers[i] && aware[i]) SendTo(gClientPeers[i], w, true);
+    enet_host_flush(gHost);
+}
+
+void SendWelcomeLocked(int slot)
+{
+    std::vector<u8> hostSave;
+    {
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        hostSave = gPlayerSaves[0];
+    }
+    Writer w;
+    w.u8_(Msg_Welcome); w.u8_((u8)slot); w.u8_((u8)0); w.u8_((u8)gDelay); w.u8_(gUseJIT ? 1 : 0);
+    w.blob(hostSave);
+    w.u8_(gMultiCard ? 1 : 0);
+    SendTo(gClientPeers[slot], w, true);
+}
+
+void HostStartGame();
+
+void HostFinishVerify()
+{
+    bool start = false, ok = true;
+    {
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        if (RomsCheckingLocked()) return;
+        for (int i = 0; i < kMaxPlayers; i++)
+            if (gPlayers[i].connected && (gRoms[i].status == Rom_Bad || gRoms[i].status == Rom_NoAnswer)) ok = false;
+        start = gStartAfterVerify && gConnected >= 2 && !gRomPending;
+        gStartAfterVerify = false;
+        Log("rom check %u: %s\n", gVerifyId, ok ? "ok" : "failed");
+    }
+    if (!start) return;
+    if (ok) HostStartGame();
+    else PushSimple(Event::StartBlocked);
+}
+
+void HostRomResult(int slot, u32 id, u8 have)
+{
+    {
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        if (id != gVerifyId || !gPlayers[slot].connected || gRoms[slot].status != Rom_Checking) return;
+        SetRomResultLocked(slot, have);
+    }
+    {
+        std::lock_guard<std::mutex> nl(gNetMutex);
+        BroadcastRomStateLocked();
+    }
+    HostFinishVerify();
+}
+
+void HostBeginVerify(bool forStart)
+{
+    u32 id;
+    {
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        if (gConnected < 2 || gRomPending) return;
+        if (RomsCheckingLocked())
+        {
+            gStartAfterVerify |= forStart;
+            return;
+        }
+        ResetRomCheckLocked();
+        gStartAfterVerify = forStart;
+        gVerifyDeadline = Clock::now() + 60s;
+        id = gVerifyId;
+        for (int i = 0; i < kMaxPlayers; i++)
+        {
+            if (!gPlayers[i].connected) continue;
+            if (gRoms[i].aware) { gRoms[i].status = Rom_Checking; continue; }
+            u8 have = 0;
+            for (int j = 0; j < kMaxPlayers; j++)
+                if (gPlayers[j].connected && gRoms[j].hash == gRoms[i].hash) have |= (1 << j);
+            SetRomResultLocked(i, have);
+            if (gMultiCard && gRoms[i].status == Rom_Bad) gRoms[i].status = Rom_Legacy;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> nl(gNetMutex);
+        BroadcastRomStateLocked();
+        Writer w; w.u8_(Msg_RomVerify); w.u32_(id);
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        for (int i = 1; i < kMaxPlayers; i++)
+            if (gClientPeers[i] && gRoms[i].aware) SendTo(gClientPeers[i], w, true);
+        if (gHost) enet_host_flush(gHost);
+    }
+    PushSimple(Event::RomVerify, (int)id);
+}
+
+void HostRomStep()
+{
+    bool changed = false;
+    std::vector<std::pair<u32, u8>> results;
+    bool timedOut = false;
+    {
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        if (gRomPending)
+        {
+            gRomPending = false;
+            gLocal.romHash = gPendingRom.romHash;
+            gLocal.romSize = gPendingRom.romSize;
+            gLocal.romName = gPendingRom.romName;
+            gLocal.save = std::move(gPendingRom.save);
+            gPlayerSaves[0] = gLocal.save;
+            SetSlotRomLocked(0, gLocal.romHash, gLocal.romSize, gLocal.romName);
+            ResetRomCheckLocked();
+            changed = true;
+        }
+        results.swap(gLocalRomResults);
+        if (RomsCheckingLocked() && Clock::now() >= gVerifyDeadline)
+        {
+            for (int i = 0; i < kMaxPlayers; i++)
+                if (gPlayers[i].connected && gRoms[i].status == Rom_Checking) gRoms[i].status = Rom_NoAnswer;
+            timedOut = true;
+        }
+    }
+    if (changed)
+    {
+        std::lock_guard<std::mutex> nl(gNetMutex);
+        for (int i = 1; i < kMaxPlayers; i++)
+            if (gClientPeers[i]) SendWelcomeLocked(i);
+        BroadcastRomStateLocked();
+    }
+    if (timedOut)
+    {
+        {
+            std::lock_guard<std::mutex> nl(gNetMutex);
+            BroadcastRomStateLocked();
+        }
+        HostFinishVerify();
+    }
+    if (gVerifyRequested.exchange(false)) HostBeginVerify(false);
+    for (auto& [id, have] : results)
+        if (gPhase == Phase::Lobby) HostRomResult(0, id, have);
+}
+
+void HostHandleRomChange(ENetPeer* peer, Reader& r)
+{
+    int slot = FindClientSlot(peer);
+    u64 hash = r.u64_();
+    u32 size = r.u32_();
+    std::string name;
+    r.str(name, 256);
+    u32 saveLen = r.u32_();
+    if (slot <= 0 || !r.ok || !hash || saveLen > kMaxSaveBytes || !r.need(saveLen)) return;
+    {
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        gPlayerSaves[slot].assign(r.p + r.pos, r.p + r.pos + saveLen);
+        SetSlotRomLocked(slot, hash, size, name);
+        ResetRomCheckLocked();
+    }
+    Log("client %d changed game to %s (%016llX)\n", slot, name.c_str(), (unsigned long long)hash);
+    std::lock_guard<std::mutex> nl(gNetMutex);
+    BroadcastRomStateLocked();
+}
+
 void HostHandleHello(ENetPeer* peer, Reader& r)
 {
     u32 magic = r.u32_(), ver = r.u32_();
@@ -626,6 +854,8 @@ void HostHandleHello(ENetPeer* peer, Reader& r)
     u32 romNameLen = r.has(4) ? r.u32_() : 0;
     std::string clientRomName;
     if (romNameLen > 0 && romNameLen <= 256 && r.need(romNameLen)) { clientRomName.assign((const char*)r.p + r.pos, romNameLen); r.pos += romNameLen; }
+    bool clientRomAware = r.has(4);
+    u32 clientRomSize = clientRomAware ? r.u32_() : 0;
 
     int connected;
     { std::lock_guard<std::mutex> lk(gStateMutex); connected = gConnected; }
@@ -633,7 +863,6 @@ void HostHandleHello(ENetPeer* peer, Reader& r)
     if (!r.ok || magic != kMagic) reason = "Netplay protocol mismatch. All players must use melonDS Multiplayer.";
     else if (ver != kVersion) reason = "Netplay version mismatch (host v" + std::to_string(kVersion) + ", client v" + std::to_string(ver) + "). Please make sure everyone updates to the latest version on GitHub.";
     else if (gPassHash != 0 && ph != gPassHash) reason = "Wrong room password.";
-    else if (!gMultiCard && rh != gLocal.romHash) reason = "ROM mismatch with host. Every player must use the exact same ROM file.";
     else if (b7 != gLocal.bios7Hash || b9 != gLocal.bios9Hash) reason = "BIOS mismatch (bios7.bin / bios9.bin) with host.";
     else if (fw != gLocal.fwHash) reason = "Firmware mismatch (firmware.bin) with host.";
     else if (connected >= gMaxPlayers) reason = "Room is full.";
@@ -653,7 +882,6 @@ void HostHandleHello(ENetPeer* peer, Reader& r)
     while (slot < kMaxPlayers && gClientPeers[slot]) slot++;
     if (slot >= kMaxPlayers) return;
     gClientPeers[slot] = peer;
-    std::vector<u8> hostSave;
     std::string acceptedName;
     {
         std::lock_guard<std::mutex> lk(gStateMutex);
@@ -663,20 +891,17 @@ void HostHandleHello(ENetPeer* peer, Reader& r)
         gPlayers[slot].pingMs = -1;
         gPlayerArch[slot] = clientArch;
         gPlayerSaves[slot] = std::move(clientSave);
-        gPlayerRomHashes[slot] = rh;
-        gPlayerRomNames[slot] = std::move(clientRomName);
+        SetSlotRomLocked(slot, rh, clientRomSize, clientRomName);
+        gRoms[slot].aware = clientRomAware;
+        ResetRomCheckLocked();
         gConnected++;
         gRosterDirty = true;
-        hostSave = gPlayerSaves[0];
         acceptedName = gPlayers[slot].name;
     }
 
-    Writer w;
-    w.u8_(Msg_Welcome); w.u8_((u8)slot); w.u8_((u8)0); w.u8_((u8)gDelay); w.u8_(gUseJIT ? 1 : 0);
-    w.blob(hostSave);
-    w.u8_(gMultiCard ? 1 : 0);
-    SendTo(peer, w, true);
+    SendWelcomeLocked(slot);
     BroadcastLobbyStateLocked();
+    BroadcastRomStateLocked();
     SendLobbyPingsLocked();
     enet_host_flush(gHost);
     Log("client accepted as slot %d (%s, %s)\n", slot, acceptedName.c_str(), ArchName(clientArch));
@@ -703,12 +928,15 @@ void HostLobbyEvent(ENetEvent& ev)
                 gPlayerSaves[slot].clear();
                 gPlayerRomHashes[slot] = 0;
                 gPlayerRomNames[slot].clear();
+                gRoms[slot] = RomInfo();
+                ResetRomCheckLocked();
                 gPlayerArch[slot] = 0;
                 gConnected--;
                 gRosterDirty = true;
             }
             Log("player %d left the lobby\n", slot + 1);
             BroadcastLobbyStateLocked();
+            BroadcastRomStateLocked();
         }
     }
     else if (ev.type == ENET_EVENT_TYPE_RECEIVE)
@@ -738,6 +966,18 @@ void HostLobbyEvent(ENetEvent& ev)
         case Msg_Chat: HostRelayChat(ev.peer, r); break;
         case Msg_ChatMedia: HostRelayChatMedia(ev.peer, r); break;
         case Msg_Hello: HostHandleHello(ev.peer, r); break;
+        case Msg_RomChange: HostHandleRomChange(ev.peer, r); break;
+        case Msg_RomVerify:
+            if (FindClientSlot(ev.peer) > 0) HostBeginVerify(false);
+            break;
+        case Msg_RomResult:
+            {
+                int slot = FindClientSlot(ev.peer);
+                u32 id = r.u32_();
+                u8 have = r.u8_();
+                if (slot > 0 && r.ok) HostRomResult(slot, id, have);
+            }
+            break;
         }
     }
 }
@@ -804,7 +1044,11 @@ void HostLobbyStep()
     {
         HostLobbyEvent(ev);
         if (ev.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(ev.packet);
+        if (gPhase != Phase::Lobby) return;
     }
+
+    HostRomStep();
+    if (gPhase != Phase::Lobby) return;
 
     auto now = Clock::now();
     if (now >= gNextTick)
@@ -857,7 +1101,7 @@ void HostLobbyStep()
         int connected;
         { std::lock_guard<std::mutex> lk(gStateMutex); connected = gConnected; }
         if (connected >= 2)
-            HostStartGame();
+            HostBeginVerify(true);
         else
             PushStatus("At least 2 players are needed to start.");
     }
@@ -875,8 +1119,53 @@ void ClientSendHello()
     w.u8_(LocalArch());
     w.blob(gLocal.save);
     w.str(gLocal.romName);
+    w.u32_(gLocal.romSize);
     SendTo(gHostPeer, w, true);
     enet_host_flush(gHost);
+}
+
+bool ClientApplyPendingRomLocked()
+{
+    if (!gRomPending) return false;
+    gRomPending = false;
+    gLocal.romHash = gPendingRom.romHash;
+    gLocal.romSize = gPendingRom.romSize;
+    gLocal.romName = gPendingRom.romName;
+    gLocal.save = std::move(gPendingRom.save);
+    return true;
+}
+
+void ClientRomStep()
+{
+    bool changed;
+    std::vector<std::pair<u32, u8>> results;
+    Writer w;
+    {
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        changed = ClientApplyPendingRomLocked();
+        results.swap(gLocalRomResults);
+        if (changed)
+        {
+            w.u8_(Msg_RomChange); w.u64_(gLocal.romHash); w.u32_(gLocal.romSize);
+            w.str(gLocal.romName);
+            w.blob(gLocal.save);
+        }
+    }
+    bool verify = gVerifyRequested.exchange(false);
+    if (!changed && !verify && results.empty()) return;
+    std::lock_guard<std::mutex> nl(gNetMutex);
+    if (changed) SendTo(gHostPeer, w, true);
+    for (auto& [id, have] : results)
+    {
+        Writer rw; rw.u8_(Msg_RomResult); rw.u32_(id); rw.u8_(have);
+        SendTo(gHostPeer, rw, true);
+    }
+    if (verify)
+    {
+        Writer vw; vw.u8_(Msg_RomVerify);
+        SendTo(gHostPeer, vw, true);
+    }
+    if (gHost) enet_host_flush(gHost);
 }
 
 bool ClientLobbyPacket(Reader& r)
@@ -940,6 +1229,7 @@ bool ClientLobbyPacket(Reader& r)
                     gPlayerSaves[i].clear();
                     gPlayerRomHashes[i] = 0;
                     gPlayerRomNames[i].clear();
+                    gRoms[i] = RomInfo();
                     continue;
                 }
                 u32 nl = r.u32_();
@@ -963,8 +1253,42 @@ bool ClientLobbyPacket(Reader& r)
     }
     if (t == Msg_Chat) { ClientReceiveChat(r); return true; }
     if (t == Msg_ChatMedia) { ClientReceiveChatMedia(r); return true; }
+    if (t == Msg_RomState)
+    {
+        u8 mask = r.u8_();
+        {
+            std::lock_guard<std::mutex> lk(gStateMutex);
+            for (int i = 0; i < kMaxPlayers; i++)
+            {
+                gRoms[i] = RomInfo();
+                gPlayerRomHashes[i] = 0;
+                gPlayerRomNames[i].clear();
+                if (!(mask & (1 << i))) continue;
+                u64 hash = r.u64_();
+                u32 size = r.u32_();
+                std::string name;
+                r.str(name, 256);
+                u8 status = r.u8_();
+                u8 have = r.u8_();
+                if (!r.ok) break;
+                SetSlotRomLocked(i, hash, size, name);
+                gRoms[i].status = status;
+                gRoms[i].have = have;
+            }
+        }
+        gRomLobby = true;
+        PushSimple(Event::RomState);
+        return true;
+    }
+    if (t == Msg_RomVerify)
+    {
+        u32 id = r.u32_();
+        if (r.ok) PushSimple(Event::RomVerify, (int)id);
+        return true;
+    }
     if (t == Msg_LobbyStart)
     {
+        bool sameRom = true;
         gNumPlayers = r.u8_();
         u8 finalDelay = r.u8_();
         if (finalDelay >= 1 && finalDelay <= 30) gDelay = finalDelay;
@@ -991,6 +1315,14 @@ bool ClientLobbyPacket(Reader& r)
                     else gPlayerSaves[i].clear();
                 }
             }
+            ClientApplyPendingRomLocked();
+            u64 expected = gPlayerRomHashes[gMultiCard ? gSlot : 0];
+            sameRom = !expected || expected == gLocal.romHash;
+        }
+        if (!sameRom)
+        {
+            EndWithError("The host started the game with a different ROM than yours.");
+            return false;
         }
         Log("lobby start: players=%d delay=%d jit=%d multicard=%d\n", gNumPlayers, gDelay, gUseJIT ? 1 : 0, gMultiCard ? 1 : 0);
         PushStatus("Loading game...");
@@ -1034,6 +1366,7 @@ void ClientLobbyStep()
         }
     }
 
+    if (gWelcomed) ClientRomStep();
     if (gWelcomed || gPhase != Phase::Lobby) return;
 
     auto now = Clock::now();
@@ -1159,6 +1492,16 @@ void ResetState()
     gPunchTargets.clear();
     gStunDone = false;
     gStartRequested = false;
+    gVerifyRequested = false;
+    gRomLobby = false;
+    {
+        std::lock_guard<std::mutex> lk(gStateMutex);
+        for (auto& rom : gRoms) rom = RomInfo();
+        gRomPending = false;
+        gPendingRom = LocalInfo();
+        gLocalRomResults.clear();
+        gStartAfterVerify = false;
+    }
     gActive = false;
     gGo = false;
     gReadyCount = 0;
@@ -1309,10 +1652,11 @@ bool StartHost(const LocalInfo& local, const HostOptions& opts, std::string& err
         gPlayers[0].avatar = local.avatar;
         gPlayerArch[0] = LocalArch();
         gPlayerSaves[0] = local.save;
-        gPlayerRomHashes[0] = local.romHash;
-        gPlayerRomNames[0] = local.romName;
+        SetSlotRomLocked(0, local.romHash, local.romSize, local.romName);
+        gRoms[0].aware = true;
         gConnected = 1;
     }
+    gRomLobby = true;
 
     {
         std::lock_guard<std::mutex> nl(gNetMutex);
@@ -1485,6 +1829,41 @@ void RetargetClient(const std::string& ip, int port)
 void RequestStart()
 {
     if (gIsHost) gStartRequested = true;
+}
+
+bool RomLobby() { return gRomLobby; }
+bool LobbyMultiCard() { return gMultiCard; }
+int LocalSlot() { return gSlot; }
+
+std::array<RomInfo, kMaxPlayers> Roms()
+{
+    std::lock_guard<std::mutex> lk(gStateMutex);
+    std::array<RomInfo, kMaxPlayers> out;
+    for (int i = 0; i < kMaxPlayers; i++) out[i] = gRoms[i];
+    return out;
+}
+
+void RequestVerify()
+{
+    if (gRomLobby) gVerifyRequested = true;
+}
+
+void ReportRoms(u32 id, u8 have)
+{
+    std::lock_guard<std::mutex> lk(gStateMutex);
+    gLocalRomResults.push_back({id, have});
+}
+
+bool ChangeRom(u64 hash, u32 size, const std::string& name, const std::vector<u8>& save)
+{
+    std::lock_guard<std::mutex> lk(gStateMutex);
+    if (gPhase != Phase::Lobby || !gRomLobby) return false;
+    gPendingRom.romHash = hash;
+    gPendingRom.romSize = size;
+    gPendingRom.romName = name;
+    gPendingRom.save = save;
+    gRomPending = true;
+    return true;
 }
 
 void SendChat(const std::string& raw)

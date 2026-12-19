@@ -126,6 +126,7 @@ static std::string PrepareLocal(JNIEnv* env, jstring romPath, jstring romName, j
     if (local.name.empty()) local.name = "Android";
     local.romHash = HashBytes(gRom.data(), gRom.size());
     gRomHash = local.romHash;
+    local.romSize = (u32)gRom.size();
     local.romName = gRomName;
     local.bios7Hash = HashBytes(gFiles.bios7.data(), gFiles.bios7.size());
     local.bios9Hash = HashBytes(gFiles.bios9.data(), gFiles.bios9.size());
@@ -291,6 +292,54 @@ Java_me_magnum_melonds_MelonNetplay_nativeHashFile(JNIEnv* env, jobject, jstring
     char buf[17];
     snprintf(buf, sizeof(buf), "%llx", (unsigned long long)HashBytes(data.data(), data.size()));
     return env->NewStringUTF(buf);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_me_magnum_melonds_MelonNetplay_nativeRomLobby(JNIEnv*, jobject) { return RomLobby(); }
+
+JNIEXPORT jboolean JNICALL
+Java_me_magnum_melonds_MelonNetplay_nativeLobbyMultiCard(JNIEnv*, jobject) { return LobbyMultiCard(); }
+
+JNIEXPORT jint JNICALL
+Java_me_magnum_melonds_MelonNetplay_nativeLocalSlot(JNIEnv*, jobject) { return LocalSlot(); }
+
+JNIEXPORT jobjectArray JNICALL
+Java_me_magnum_melonds_MelonNetplay_nativeRoms(JNIEnv* env, jobject)
+{
+    std::vector<std::string> out;
+    for (const RomInfo& rom : Roms())
+    {
+        char buf[17] = "";
+        if (rom.hash) snprintf(buf, sizeof(buf), "%llx", (unsigned long long)rom.hash);
+        out.push_back(std::string(buf) + "\x1F" + std::to_string(rom.size) + "\x1F" + std::to_string(rom.status) + "\x1F" +
+                      std::to_string(rom.have) + "\x1F" + rom.name);
+    }
+    return JStrArray(env, out);
+}
+
+JNIEXPORT void JNICALL
+Java_me_magnum_melonds_MelonNetplay_nativeRequestVerify(JNIEnv*, jobject) { RequestVerify(); }
+
+JNIEXPORT void JNICALL
+Java_me_magnum_melonds_MelonNetplay_nativeReportRoms(JNIEnv*, jobject, jint id, jint have) { ReportRoms((u32)id, (u8)have); }
+
+JNIEXPORT jboolean JNICALL
+Java_me_magnum_melonds_MelonNetplay_nativeChangeRom(JNIEnv* env, jobject, jstring romPath, jstring romName, jstring savePath)
+{
+    std::vector<u8> rom, save;
+    std::string name = JStr(env, romName), path = JStr(env, savePath);
+    if (!ReadAll(JStr(env, romPath), rom) || rom.size() < 0x200) return false;
+    if (!path.empty() && !ReadAll(path, save)) save.clear();
+    if (save.size() > (size_t)kMaxSaveBytes) save.clear();
+    u64 hash = HashBytes(rom.data(), rom.size());
+
+    std::lock_guard<std::mutex> lock(gDataMutex);
+    if (!ChangeRom(hash, (u32)rom.size(), name, save)) return false;
+    gRom.swap(rom);
+    gRomName = name;
+    gSavePath = path;
+    gRomHash = hash;
+    return true;
 }
 
 JNIEXPORT void JNICALL
