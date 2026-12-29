@@ -30,7 +30,7 @@ import java.net.URLEncoder
 class NetplayRoomDirectory(private val context: Context) {
 
     companion object {
-        const val LOBBY_URL = "http://92.5.184.40:8787"
+        const val LOBBY_URL = "http://92.6.17.238:8787"
         const val LAN_PORT = 7091
         private const val PRIVATE_PREFIX = "__priv__:"
         private const val ROOM_TIMEOUT_MS = 10_000L

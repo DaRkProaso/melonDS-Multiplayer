@@ -16,7 +16,7 @@
     <string name="netplay_chat">Chat</string>
     <string name="netplay_chat_hint">Message</string>
     <string name="netplay_leave">Leave</string>
-    <string name="netplay_start">Start game</string>
+    <string name="netplay_start">Start</string>
     <string name="netplay_waiting_host">Waiting for the host to start…</string>
     <string name="netplay_error_name">Enter your name.</string>
     <string name="netplay_error_address">Enter the host address or room code.</string>

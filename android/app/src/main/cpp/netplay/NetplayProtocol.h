@@ -28,7 +28,7 @@ constexpr int kRedundantFrames = 16;
 constexpr int kDefaultPort = 7090;
 constexpr int kLanDiscoveryPort = 7091;
 constexpr int kHashInterval = 120;
-constexpr const char* kDefaultLobbyUrl = "http://92.5.184.40:8787";
+constexpr const char* kDefaultLobbyUrl = "http://92.6.17.238:8787";
 
 enum MsgType : u8
 {
