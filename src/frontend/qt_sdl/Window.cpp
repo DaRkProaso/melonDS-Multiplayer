@@ -263,7 +263,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
     showOSD = windowCfg.GetBool("ShowOSD");
 
-    setWindowTitle("melonDS Multiplayer 1.5");
+    setWindowTitle("melonDS Multiplayer 1.6");
     setAttribute(Qt::WA_DeleteOnClose);
     setAcceptDrops(true);
     setFocusPolicy(Qt::ClickFocus);
@@ -2418,7 +2418,7 @@ void MainWindow::onTitleUpdate(QString title)
         title = prefix + title;
     }
 
-    title.replace("melonDS " MELONDS_VERSION, "melonDS Multiplayer 1.5");
+    title.replace("melonDS " MELONDS_VERSION, "melonDS Multiplayer 1.6");
     setWindowTitle(title);
 }
 
